@@ -18,7 +18,7 @@ module Spree
                 )
               end
 
-              unless payment_method.available_for_order?(@cart)
+              unless @cart.payment_methods.include?(payment_method)
                 return render_error(
                   code: 'payment_method_unavailable',
                   message: I18n.t('spree.api.v3.payments.method_unavailable'),
@@ -32,11 +32,15 @@ module Spree
               end
 
               amount = params[:amount].presence || @cart.total_minus_store_credits
+              raw_metadata = params[:metadata].present? ? params[:metadata].to_unsafe_h : {}
+              if defined?(Spree::Payment::GATEWAY_PROCESSING_ERRORS_METADATA_KEY)
+                raw_metadata = raw_metadata.except(Spree::Payment::GATEWAY_PROCESSING_ERRORS_METADATA_KEY)
+              end
 
               @payment = @cart.payments.build(
                 payment_method: payment_method,
                 amount: amount,
-                metadata: params[:metadata].present? ? params[:metadata].to_unsafe_h : {}
+                metadata: raw_metadata
               )
 
               if @payment.save
