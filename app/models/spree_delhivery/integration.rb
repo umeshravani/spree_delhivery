@@ -14,7 +14,7 @@ module SpreeDelhivery
     preference :cod_surcharge, :decimal, default: 0.0
     preference :test_mode, :boolean, default: false
 
-    validates :preferred_api_token, :preferred_client_name, presence: true
+    validates :preferred_api_token, :preferred_client_name, presence: true, if: :active?
 
     after_save :ensure_delivery_profile_and_methods!, if: -> { active? }
 

@@ -7,11 +7,20 @@ class EnsureDelhiveryStockLocationsAndProfiles < ActiveRecord::Migration[7.2]
       loc.update_columns(zipcode: '110001', city: 'New Delhi', address1: 'Warehouse Hub', country_code: 'IN')
     end
 
-    # 2. Ensure each store has active Delhivery integration, profile, methods, and COD
+    # 2. Ensure each store has Delhivery integration (inactive until credentials are supplied)
     Spree::Store.all.each do |store|
       integ = store.integrations.find_or_initialize_by(type: 'SpreeDelhivery::Integration')
       integ.name = 'Delhivery' if integ.name.blank?
-      integ.save! if integ.new_record?
+      if integ.new_record?
+        if ENV['DELHIVERY_API_TOKEN'].present? && ENV['DELHIVERY_CLIENT_NAME'].present?
+          integ.preferred_api_token = ENV['DELHIVERY_API_TOKEN']
+          integ.preferred_client_name = ENV['DELHIVERY_CLIENT_NAME']
+          integ.active = true
+        else
+          integ.active = false
+        end
+        integ.save!
+      end
       integ.ensure_delivery_profile_and_methods!
     end
 

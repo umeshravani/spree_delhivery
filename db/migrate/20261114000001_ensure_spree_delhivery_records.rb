@@ -13,10 +13,19 @@ class EnsureSpreeDelhiveryRecords < ActiveRecord::Migration[7.2]
       # Rename any existing COD records
       Spree::PaymentMethod::DelhiveryCod.where(store: store).update_all(name: 'Cash on Delivery')
 
-      # 2. Delhivery Integration (if not existing)
+      # 2. Delhivery Integration (defer activation until credentials are supplied)
       integration = store.integrations.find_or_initialize_by(type: 'SpreeDelhivery::Integration')
       integration.name = 'Delhivery' if integration.name.blank?
-      integration.save! if integration.new_record?
+      if integration.new_record?
+        if ENV['DELHIVERY_API_TOKEN'].present? && ENV['DELHIVERY_CLIENT_NAME'].present?
+          integration.preferred_api_token = ENV['DELHIVERY_API_TOKEN']
+          integration.preferred_client_name = ENV['DELHIVERY_CLIENT_NAME']
+          integration.active = true
+        else
+          integration.active = false
+        end
+        integration.save!
+      end
 
       # 3. Delivery Profile & Methods
       profile = Spree::DeliveryProfiles::Shipping.find_or_create_by!(name: 'Delhivery', store: store) do |p|

@@ -51,23 +51,26 @@ module SpreeDelhivery
         adjusters_registry << Spree::Adjusters::DelhiveryCodFee unless adjusters_registry.include?(Spree::Adjusters::DelhiveryCodFee)
       end
 
-      # Runtime guard: ensure Delhivery COD payment method is available and active on every store
-      begin
-        if ActiveRecord::Base.connection.table_exists?('spree_payment_methods') && ActiveRecord::Base.connection.table_exists?('spree_stores')
-          Spree::Store.all.each do |store|
-            cod = Spree::PaymentMethod::DelhiveryCod.find_or_initialize_by(type: 'Spree::PaymentMethod::DelhiveryCod', store: store)
-            if cod.new_record?
-              cod.name = 'Cash on Delivery (Delhivery COD)'
-              cod.active = true
-              cod.storefront_visible = true
-              cod.save!
-            elsif !cod.active? || !cod.storefront_visible?
-              cod.update_columns(active: true, storefront_visible: true)
+      # Runtime guard: ensure Delhivery COD payment method is available on every store
+      # Skip during asset precompilation (e.g. Docker build with SECRET_KEY_BASE_DUMMY=1)
+      unless ENV['SECRET_KEY_BASE_DUMMY'].present?
+        begin
+          if ActiveRecord::Base.connection.table_exists?('spree_payment_methods') && ActiveRecord::Base.connection.table_exists?('spree_stores')
+            Spree::Store.all.each do |store|
+              cod = Spree::PaymentMethod::DelhiveryCod.find_or_initialize_by(type: 'Spree::PaymentMethod::DelhiveryCod', store: store)
+              if cod.new_record?
+                cod.name = 'Cash on Delivery (Delhivery COD)'
+                cod.active = true
+                cod.storefront_visible = true
+                cod.save!
+              elsif !cod.active? || !cod.storefront_visible?
+                cod.update_columns(active: true, storefront_visible: true)
+              end
             end
           end
+        rescue StandardError => e
+          Rails.logger.warn("[SpreeDelhivery] Error ensuring COD payment method: #{e.message}")
         end
-      rescue StandardError => e
-        Rails.logger.warn("[SpreeDelhivery] Error ensuring COD payment method: #{e.message}")
       end
     end
   end
