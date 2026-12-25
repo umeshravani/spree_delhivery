@@ -27,6 +27,9 @@ class EnsureSpreeDelhiveryRecords < ActiveRecord::Migration[7.2]
         integration.save!
       end
 
+      # Defer Delhivery rate/fulfillment delivery methods until the integration is active
+      next unless integration.active?
+
       # 3. Delivery Profile & Methods
       profile = Spree::DeliveryProfiles::Shipping.find_or_create_by!(name: 'Delhivery', store: store) do |p|
         p.default = true

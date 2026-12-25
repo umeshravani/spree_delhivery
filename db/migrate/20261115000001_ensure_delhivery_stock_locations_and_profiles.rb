@@ -21,7 +21,7 @@ class EnsureDelhiveryStockLocationsAndProfiles < ActiveRecord::Migration[7.2]
         end
         integ.save!
       end
-      integ.ensure_delivery_profile_and_methods!
+      integ.ensure_delivery_profile_and_methods! if integ.active?
     end
 
     # 3. Clean payment method name
