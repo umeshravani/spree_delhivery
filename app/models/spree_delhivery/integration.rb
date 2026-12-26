@@ -12,9 +12,30 @@ module SpreeDelhivery
     preference :pickup_location_name, :string
     preference :seller_gst_tin, :string
     preference :cod_surcharge, :decimal, default: 0.0
+    preference :cod_pricing_mode, :string, default: 'fixed'
+    preference :cod_min_flat_fee, :decimal, default: 0.0
+    preference :cod_percentage_rate, :decimal, default: 0.0
+    preference :cod_calculation_rule, :string, default: 'higher_of_flat_or_percentage'
+    preference :cod_percentage_base, :string, default: 'order_total_before_cod'
+    preference :cod_tax_inclusive, :boolean, default: true
+    preference :cod_tax_rate_percent, :decimal, default: 0.0
+    preference :cod_handling_fee, :decimal, default: 0.0
+    preference :cod_contract_version, :string, default: 'v1'
+    preference :cod_contract_effective_from, :string, default: ''
+    preference :cod_quote_fallback_mode, :string, default: 'contract_rate'
+    preference :cod_max_collectible_amount, :decimal, default: 0.0
+    preference :cod_min_order_amount, :decimal, default: 0.0
     preference :test_mode, :boolean, default: false
 
     validates :preferred_api_token, :preferred_client_name, presence: true, if: :active?
+    validates :preferred_cod_pricing_mode, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::MODES }, allow_blank: true
+    validates :preferred_cod_calculation_rule, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::RULES }, allow_blank: true
+    validates :preferred_cod_percentage_base, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::BASES }, allow_blank: true
+    validates :preferred_cod_quote_fallback_mode, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::FALLBACK_MODES }, allow_blank: true
+    validates :preferred_cod_percentage_rate, numericality: { greater_than_or_equal_to: 0, less_than: 100 }, allow_nil: true
+    validates :preferred_cod_surcharge, :preferred_cod_min_flat_fee, :preferred_cod_handling_fee,
+              :preferred_cod_tax_rate_percent, :preferred_cod_min_order_amount, :preferred_cod_max_collectible_amount,
+              numericality: { greater_than_or_equal_to: 0 }, allow_nil: true
 
     after_save :ensure_delivery_profile_and_methods!, if: -> { active? }
 
@@ -40,6 +61,37 @@ module SpreeDelhivery
 
     def preferred_test_mode?
       preferred_test_mode
+    end
+
+    def cod_pricing_config
+      {
+        mode: preferred_cod_pricing_mode.presence || 'fixed',
+        cod_surcharge: preferred_cod_surcharge,
+        min_flat_fee: preferred_cod_min_flat_fee,
+        percentage_rate: preferred_cod_percentage_rate,
+        calculation_rule: preferred_cod_calculation_rule.presence || 'higher_of_flat_or_percentage',
+        percentage_base: preferred_cod_percentage_base.presence || 'order_total_before_cod',
+        tax_inclusive: preferred_cod_tax_inclusive.nil? ? true : preferred_cod_tax_inclusive,
+        tax_rate_percent: preferred_cod_tax_rate_percent,
+        handling_fee: preferred_cod_handling_fee,
+        contract_version: preferred_cod_contract_version.presence || 'v1',
+        contract_effective_from: preferred_cod_contract_effective_from,
+        quote_fallback_mode: preferred_cod_quote_fallback_mode.presence || 'contract_rate',
+        min_order_amount: preferred_cod_min_order_amount,
+        max_collectible_amount: preferred_cod_max_collectible_amount
+      }
+    end
+
+    def cod_pricing_calculator
+      SpreeDelhivery::CodPricing::Calculator.new(cod_pricing_config)
+    end
+
+    def preview_cod_pricing(order_total:, item_total: nil)
+      cod_pricing_calculator.calculate(
+        order_total_before_cod: order_total,
+        item_total: item_total,
+        quote_provider: SpreeDelhivery::CodPricing::QuoteProvider.new(client: nil, amount_aware: false)
+      ).to_h
     end
 
     def can_connect?

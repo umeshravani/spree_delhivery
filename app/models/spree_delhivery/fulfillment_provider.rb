@@ -122,8 +122,9 @@ module SpreeDelhivery
                        'Pre-paid'
                      end
       cod_amount = if is_cod
-                     amount = cod_payments.sum { |p| p.amount.to_f }.round(2)
-                     amount.positive? ? amount : order.total.to_f.round(2)
+                     total_cod = cod_payments.sum { |p| p.amount.to_d }.round(2)
+                     total_cod = order.total.to_d.round(2) unless total_cod.positive?
+                     allocate_fulfillment_cod_amount(owner, order, total_cod).to_f
                    else
                      0.0
                    end
@@ -531,6 +532,37 @@ module SpreeDelhivery
       else
         raise
       end
+    end
+
+    def allocate_fulfillment_cod_amount(owner, order, total_cod)
+      active = if order.respond_to?(:fulfillments)
+                 order.fulfillments.reject { |f| f.respond_to?(:status) && f.status.to_s == 'canceled' }
+               else
+                 [owner]
+               end
+      return total_cod if active.size <= 1
+
+      weights = active.map do |f|
+        item_val = f.respond_to?(:item_cost) ? f.item_cost.to_d : BigDecimal('0')
+        ship_val = f.respond_to?(:cost) ? f.cost.to_d : BigDecimal('0')
+        [item_val + ship_val, BigDecimal('0')].max
+      end
+      total_weight = weights.sum
+
+      allocated = BigDecimal('0')
+      active.each_with_index do |f, idx|
+        share = if idx == active.size - 1
+                  (total_cod - allocated).round(2)
+                elsif total_weight.positive?
+                  (total_cod * weights[idx] / total_weight).round(2)
+                else
+                  (total_cod / active.size).round(2)
+                end
+        allocated += share
+        return share if f.id == owner.id
+      end
+
+      total_cod
     end
   end
 end

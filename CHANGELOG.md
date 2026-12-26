@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [6.2.0] — Unreleased Release Candidate (P3 Dynamic COD Pricing)
+
+### Added
+- `SpreeDelhivery::CodPricing::Calculator` (`BigDecimal`) supporting `fixed`, `contract_rate`, `carrier_quote`, and `merchant_absorbed` modes, inclusive surcharge math (`F = (r * B) / (1 - r)`), tax/handling breakdown, and eligibility limits.
+- `SpreeDelhivery::CodPricing::QuoteProvider` extensible interface with TTL caching, bounded retry, and deterministic fallback.
+- Structured COD pricing preferences, validations, and `#preview_cod_pricing` on `SpreeDelhivery::Integration`.
+- Auditable `metadata['delhivery_cod_pricing']` provenance and uncaptured COD payment amount synchronization in `Spree::Adjusters::DelhiveryCodFee`.
+- Multi-fulfillment COD allocation (`allocate_fulfillment_cod_amount`) in `SpreeDelhivery::FulfillmentProvider` to prevent double-collection.
+
+---
+
 ## [6.1.0] — Unreleased Release Candidate
 
 ### Added
