@@ -23,7 +23,7 @@ Provides real-time shipping rate calculation, automated AWB generation, multi-ve
   - Copied cleanly onto completed orders for consistent invoicing.
 - **Admin Integrations Gallery**: Registers directly into Spree Admin **Settings $\rightarrow$ Integrations** with Delhivery branding (`Spree::ProviderListing`).
 - **Encrypted Secrets at Rest**: API token is secured using Rails Active Record encryption (`V-3730`).
-- **Automated Fulfillment**: AWB assignment, label generation, and dispatch tracking through Delhivery APIs.
+- **Automated Fulfillment & Native Carrier Registration**: AWB assignment, label generation, dispatch tracking, and automatic registration of `delhivery` (`Delhivery`, `https://www.delhivery.com/track/package/:tracking`) in Spree 6.1+'s native `Spree.tracking_carriers` registry (Admin & Seller tracking carrier dropdowns work out of the box with zero custom initializers).
 - **Concurrency & Duplicate Booking Protection**: Enforces a 25-second socket timeout and transactional lease coordination to prevent duplicate carrier bookings during network delays or retries.
 - **Multi-Vendor Marketplace Support**: Dynamically extracts seller details for Spree 6 split orders (`R10...-1`, `R10...-2`) and matches registered pickup facilities in Delhivery.
 - **Zero Database Migrations**: Uses native Spree core tables (`spree_integrations`, `spree_delivery_methods`, `spree_payment_methods`, `spree_fees`).
@@ -35,7 +35,7 @@ Provides real-time shipping rate calculation, automated AWB generation, multi-ve
 
 | Component | Verified Tested Version | Intended Compatibility Range |
 |:---|:---|:---|
-| **Spree Commerce** | `6.0.4` | `~> 6.0.0` |
+| **Spree Commerce** | `6.1.1` | `~> 6.0` |
 | **Ruby on Rails** | `8.1.4` | `>= 7.1.0, < 9.0.0` |
 | **Ruby** | `4.0.9` | `>= 3.2.0` |
 | **Storefront** | Next.js `16.0.x` | Spree 6 Next.js Storefront (API V3) |

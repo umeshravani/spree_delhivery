@@ -292,7 +292,7 @@ module SpreeDelhivery
       tracking = label&.tracking_number.presence || (delivery.respond_to?(:tracking_number) ? delivery.tracking_number.presence : nil)
       return if tracking.blank?
 
-      "https://www.delhivery.com/track/package/#{tracking}"
+      SpreeDelhivery::TrackingCarrier.tracking_url_for(tracking)
     end
 
     def documents(_owner)
@@ -502,10 +502,10 @@ module SpreeDelhivery
 
       Spree::LabelPurchase.new(
         external_id: waybill,
-        carrier: 'Delhivery',
+        carrier: SpreeDelhivery::TrackingCarrier::CARRIER_SLUG,
         service: service_level,
         tracking_number: waybill,
-        tracking_url: "https://www.delhivery.com/track/package/#{waybill}",
+        tracking_url: SpreeDelhivery::TrackingCarrier.tracking_url_for(waybill),
         cost: selected_rate&.cost.to_f,
         currency: currency,
         format: 'pdf',

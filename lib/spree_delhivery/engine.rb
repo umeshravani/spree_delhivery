@@ -27,12 +27,14 @@ module SpreeDelhivery
     end
 
     config.to_prepare do
+      SpreeDelhivery::TrackingCarrier.register!
       Dir.glob(File.join(File.dirname(__FILE__), '../../app/**/*_decorator*.rb')) do |c|
         load(c)
       end
     end
 
     config.after_initialize do
+      SpreeDelhivery::TrackingCarrier.register!
       Spree.integrations << 'SpreeDelhivery::Integration' unless Spree.integrations.include?('SpreeDelhivery::Integration')
       Spree.delivery_rate_providers << SpreeDelhivery::DeliveryRateProvider unless Spree.delivery_rate_providers.include?(SpreeDelhivery::DeliveryRateProvider)
       Spree.fulfillment_providers << SpreeDelhivery::FulfillmentProvider unless Spree.fulfillment_providers.include?(SpreeDelhivery::FulfillmentProvider)

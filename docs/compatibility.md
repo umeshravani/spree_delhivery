@@ -8,7 +8,7 @@ This document defines the supported runtime environments and architectural compa
 
 | Component | Verified Tested Version | Supported / Intended Range | Notes |
 |:---|:---|:---|:---|
-| **Spree Commerce** | `6.0.1` | `~> 6.0.0` | Tested on Spree `6.0.0` and `6.0.1`. |
+| **Spree Commerce** | `6.1.1` | `>= 6.0.0, < 7.0` | Tested on Spree `6.0.x` and `6.1.1`. Native `Spree.tracking_carriers` registration is feature-gated for `6.1+`. |
 | **Ruby on Rails** | `8.1.4` | `>= 7.1.0, < 9.0.0` | Uses Rails 8 Active Record encryption (`V-3730`). |
 | **Ruby** | `4.0.9` | `>= 3.2.0` | Full compatibility with modern YJIT Ruby. |
 | **Faraday** | `2.12.x` | `~> 2.0` | Used for live rate calculation and tracking requests. |

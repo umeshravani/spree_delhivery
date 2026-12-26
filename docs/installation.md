@@ -8,7 +8,7 @@ This guide explains how to install and seed the **Spree Delhivery** extension in
 
 Before installing, ensure your environment meets the minimum version requirements:
 
-- **Spree Commerce**: `6.0.0` or `6.0.1` (tested and verified on `6.0.1`)
+- **Spree Commerce**: `>= 6.0.0` (tested and verified on `6.0.x` and `6.1.1`; native tracking carrier registration activates automatically on `6.1+`)
 - **Ruby on Rails**: `8.1.x` (or `>= 7.1.0`)
 - **Ruby**: `>= 3.2.0` (tested on Ruby `4.0.9`)
 - **Spree Next.js Storefront** (optional, for customer-facing checkout & tracking)

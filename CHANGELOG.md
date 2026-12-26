@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [6.1.0] — Unreleased Release Candidate
+
+### Added
+- Native Spree 6.1+ tracking carrier registration via `SpreeDelhivery::TrackingCarrier.register!` (`delhivery` / `Delhivery` / `https://www.delhivery.com/track/package/:tracking`), idempotent across repeated initializations and feature-gated for older Spree 6.0.x releases.
+- Standalone unit tests (`spec/models/spree_delhivery/tracking_carrier_spec.rb`) verifying carrier registration, feature-gating, idempotency, tracking URL generation, and canonical label carrier output.
+
+### Changed
+- `SpreeDelhivery::FulfillmentProvider#build_label_purchase` now emits the canonical `'delhivery'` carrier slug instead of `'Delhivery'`.
+- Bumped gem version to `6.1.0` and updated compatibility docs for Spree `6.1.x`.
+
+---
+
 ## [Unreleased]
 
 Changes verified against Spree 6.0.1 on the `spree-6` branch (pending release tagging):
