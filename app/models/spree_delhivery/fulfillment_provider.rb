@@ -72,6 +72,12 @@ module SpreeDelhivery
       end
 
       package = owner.to_package
+      stock_location = owner.stock_location
+      dest_address = resolve_destination_address(owner, order, is_return)
+
+      raise Spree::Core::LabelPurchaseRefused, 'Missing delivery address' if dest_address.blank?
+      raise Spree::Core::LabelPurchaseRefused, 'Missing warehouse stock location' if stock_location.blank?
+
       parcels_for_booking = resolve_parcels_for_manifestation(owner, package, integration)
       if parcels_for_booking.size > 1 && integration.respond_to?(:preferred_enable_multi_parcel_manifestation) && !integration.preferred_enable_multi_parcel_manifestation
         raise Spree::Core::LabelPurchaseRefused,
@@ -125,7 +131,7 @@ module SpreeDelhivery
         if recovered_parcels.size == parcels_for_booking.size
           primary = recovered_parcels.first
           finalize_booking(owner, waybill: primary['waybill'], ref_id: order_ref, upload_wbn: primary['upload_wbn'], sort_code: primary['sort_code'])
-          return build_label_purchase(owner, integration, service_level, primary['waybill'], upload_wbn: primary['upload_wbn'], sort_code: primary['sort_code'])
+          return build_label_purchase(owner, integration, service_level, primary['waybill'], upload_wbn: primary['upload_wbn'], sort_code: primary['sort_code'], booked_parcels: recovered_parcels)
         elsif recovered_parcels.empty?
           record_booking_ambiguous(owner, ref: order_ref)
           raise Spree::Core::LabelPurchaseRefused,
@@ -142,11 +148,7 @@ module SpreeDelhivery
         end
       end
 
-      stock_location = owner.stock_location
-      dest_address = resolve_destination_address(owner, order, is_return)
-
-      raise Spree::Core::LabelPurchaseRefused, 'Missing delivery address' if dest_address.blank?
-      raise Spree::Core::LabelPurchaseRefused, 'Missing warehouse stock location' if stock_location.blank?
+      # Address & stock_location already validated before parcel resolution
 
       # Sanitize Phone Numbers to strict 10-digits
       clean_return_phone = sanitize_phone(stock_location.phone)
@@ -345,7 +347,7 @@ module SpreeDelhivery
       sort_code = primary_booking['sort_code']
 
       finalize_booking(owner, waybill: waybill, ref_id: order_ref, upload_wbn: upload_wbn, sort_code: sort_code)
-      build_label_purchase(owner, integration, service_level, waybill, upload_wbn: upload_wbn, sort_code: sort_code)
+      build_label_purchase(owner, integration, service_level, waybill, upload_wbn: upload_wbn, sort_code: sort_code, booked_parcels: booked_parcels)
     end
 
     def create_fulfillment(_fulfillment)
@@ -619,7 +621,7 @@ module SpreeDelhivery
       end
     end
 
-    def build_label_purchase(owner, integration, service_level, waybill, upload_wbn: nil, sort_code: nil)
+    def build_label_purchase(owner, integration, service_level, waybill, upload_wbn: nil, sort_code: nil, booked_parcels: nil)
       pdf_url = integration.client.fetch_packing_slip_url(waybill: waybill)
       selected_rate = owner.respond_to?(:selected_delivery_rate) ? owner.selected_delivery_rate : nil
       order = owner.respond_to?(:order) ? owner.order : nil
@@ -627,7 +629,13 @@ module SpreeDelhivery
                  (order.respond_to?(:currency) ? order.currency : nil).presence ||
                  'INR'
 
-      parcels_meta = owner.respond_to?(:metadata) && owner.metadata.is_a?(Hash) ? Array(owner.metadata['delhivery_parcels']) : []
+      parcels_meta = if booked_parcels.present?
+                       Array(booked_parcels)
+                     elsif owner.respond_to?(:metadata) && owner.metadata.is_a?(Hash)
+                       Array(owner.metadata['delhivery_parcels'])
+                     else
+                       []
+                     end
       waybills = parcels_meta.filter_map { |p| p['waybill'] }
       waybills = [waybill] if waybills.empty?
 
