@@ -2,10 +2,9 @@
 
 class EnsureDelhiveryStockLocationsAndProfiles < ActiveRecord::Migration[7.2]
   def up
-    # 1. Ensure stock locations have valid origin zipcode and country
-    Spree::StockLocation.where(zipcode: [nil, '']).find_each do |loc|
-      loc.update_columns(zipcode: '110001', city: 'New Delhi', address1: 'Warehouse Hub', country_code: 'IN')
-    end
+    # 1. Log warning for stock locations missing origin zipcode (do not invent a default PIN)
+    missing = Spree::StockLocation.where(zipcode: [nil, '']).pluck(:id, :name)
+    Rails.logger.warn("[SpreeDelhivery] StockLocations missing origin zipcode: #{missing.inspect}") if missing.any?
 
     # 2. Ensure each store has Delhivery integration (inactive until credentials are supplied)
     Spree::Store.all.each do |store|

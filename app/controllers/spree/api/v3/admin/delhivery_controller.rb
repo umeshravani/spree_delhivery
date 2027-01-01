@@ -57,6 +57,91 @@ module Spree
             render json: { error: e.message }, status: :unprocessable_entity
           end
 
+          # Read-only shipping + COD rate preview (never creates shipments, orders, or payments)
+          def rate_preview
+            integ = integration
+            return render json: { error: 'Delhivery integration is not configured' }, status: :unprocessable_entity unless integ
+
+            origin_pin = params[:origin_pin].presence
+            if origin_pin.blank? && params[:stock_location_id].present?
+              loc = current_store.stock_locations.find_by(id: params[:stock_location_id])
+              origin_pin = loc&.zipcode.presence || loc&.postal_code.presence
+            end
+            origin_pin ||= current_store.default_stock_location&.zipcode.presence
+
+            destination_pin = params[:destination_pin].to_s.strip
+            return render json: { error: 'origin_pin and destination_pin are required' }, status: :unprocessable_entity if origin_pin.blank? || destination_pin.blank?
+
+            calculator = SpreeDelhivery::Packaging::ParcelCalculator.new(integ.packaging_config)
+            parcel_result = if params[:variant_id].present?
+                              variant = Spree::Variant.joins(:product).where(spree_products: { store_id: current_store.id }).find_by(id: params[:variant_id])
+                              return render json: { error: 'Variant not found in current store' }, status: :not_found unless variant
+
+                              calculator.calculate([{ variant: variant, quantity: (params[:quantity] || 1).to_i }])
+                            else
+                              calculator.calculate(
+                                manual_parcel: {
+                                  weight: params[:weight],
+                                  weight_unit: params[:weight_unit] || 'g',
+                                  length: params[:length],
+                                  breadth: params[:breadth] || params[:width],
+                                  height: params[:height],
+                                  dimensions_unit: params[:dimensions_unit] || 'cm',
+                                  packaging_type: params[:packaging_type] || 'Box',
+                                  quantity: (params[:quantity] || 1).to_i
+                                }
+                              )
+                            end
+
+            payment_type = params[:payment_type].to_s.casecmp('cod').zero? ? 'COD' : 'Pre-paid'
+            cod_amount = BigDecimal((params[:cod_amount] || 0).to_s)
+            preview = integ.preview_shipping_and_cod(
+              origin_pin: origin_pin,
+              destination_pin: destination_pin,
+              parcel_result: parcel_result,
+              payment_type: payment_type,
+              cod_amount: cod_amount
+            )
+
+            render json: preview
+          rescue SpreeDelhivery::Error => e
+            render json: { error: e.message }, status: :unprocessable_entity
+          end
+
+          # Read-only shipping measurement coverage report for current store
+          def measurement_coverage
+            variants = Spree::Variant.joins(product: :stores)
+                                     .where(spree_stores: { id: current_store.id }, deleted_at: nil)
+                                     .where(spree_products: { deleted_at: nil, status: 'active' })
+                                     .distinct
+
+            total = variants.count
+            missing_weight = variants.where('weight IS NULL OR weight <= 0').count
+            missing_dims = variants.where('height IS NULL OR height <= 0 OR width IS NULL OR width <= 0 OR depth IS NULL OR depth <= 0').count
+            invalid_locations = current_store.stock_locations.where(zipcode: [nil, '']).pluck(:id, :name)
+
+            render json: {
+              total_variants: total,
+              missing_weight_count: missing_weight,
+              missing_dimensions_count: missing_dims,
+              complete_count: [total - [missing_weight, missing_dims].max, 0].max,
+              stock_locations_missing_pin: invalid_locations.map { |id, name| { id: id, name: name } }
+            }
+          end
+
+          # Read-only diagnostics for recent quote errors & configuration validation
+          def diagnostics
+            integ = integration
+            render json: {
+              configured: integ.present?,
+              active: integ&.active? || false,
+              test_mode: integ&.preferred_test_mode? || false,
+              rate_failure_policy: integ&.preferred_rate_failure_policy || 'fail_closed',
+              missing_measurement_policy: integ&.preferred_missing_measurement_policy || 'strict',
+              recent_quote_errors: integ&.metadata&.dig('recent_quote_errors') || []
+            }
+          end
+
           private
 
           def integration

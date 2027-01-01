@@ -4,7 +4,11 @@ require 'faraday'
 module SpreeDelhivery
 end
 
+require 'spree_delhivery/errors'
+require 'spree_delhivery/rate_quote'
+require 'spree_delhivery/packaging/parcel_calculator'
 require 'spree_delhivery/tracking_carrier'
 require 'spree_delhivery/cod_pricing/calculator'
 require 'spree_delhivery/cod_pricing/quote_provider'
+require 'spree_delhivery/reconciliation/provenance_report'
 require 'spree_delhivery/engine'

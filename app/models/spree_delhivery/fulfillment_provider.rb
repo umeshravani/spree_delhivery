@@ -162,9 +162,34 @@ module SpreeDelhivery
         end
       end
 
-      # Weight & Dimension Conversions
-      weight_in_grams = SpreeDelhivery::MeasurementConverter.package_dead_weight_in_grams(package)
-      shipment_length, shipment_width, shipment_height = SpreeDelhivery::MeasurementConverter.package_dimensions_in_cm(package)
+      # Authoritative Weight & Dimension Resolution:
+      # 1. Prefer persisted checkout parcel snapshot (prevents variant edits from altering historical shipment weight).
+      # 2. Validate against current ParcelCalculator; record variance warning if packaging changed without re-charging customer.
+      snapshot_parcel = owner.respond_to?(:metadata) && owner.metadata.is_a?(Hash) ? owner.metadata.dig('delhivery_parcel_snapshot', 'parcels', 0) : nil
+      if snapshot_parcel.is_a?(Hash) && snapshot_parcel['actual_weight_grams'].to_d.positive?
+        weight_in_grams = snapshot_parcel['actual_weight_grams'].to_d.ceil
+        shipment_length = snapshot_parcel['length_cm'].to_d.ceil
+        shipment_width = snapshot_parcel['breadth_cm'].to_d.ceil
+        shipment_height = snapshot_parcel['height_cm'].to_d.ceil
+
+        current_parcel = SpreeDelhivery::Packaging::ParcelCalculator.new(integration.packaging_config).calculate(package).primary_parcel rescue nil
+        if current_parcel && (current_parcel.chargeable_weight_grams != snapshot_parcel['chargeable_weight_grams'].to_i)
+          meta = (owner.metadata || {}).dup
+          meta['delhivery_packaging_variance_warning'] = {
+            'quoted_chargeable_grams' => snapshot_parcel['chargeable_weight_grams'].to_i,
+            'current_chargeable_grams' => current_parcel.chargeable_weight_grams,
+            'detected_at' => Time.current.iso8601
+          }
+          owner.update_column(:metadata, meta) if owner.respond_to?(:update_column)
+        end
+      else
+        parcel_result = SpreeDelhivery::Packaging::ParcelCalculator.new(integration.packaging_config).calculate(package)
+        primary_parcel = parcel_result.primary_parcel
+        weight_in_grams = parcel_result.total_actual_weight_grams.ceil
+        shipment_length = primary_parcel.length_cm.ceil
+        shipment_width = primary_parcel.breadth_cm.ceil
+        shipment_height = primary_parcel.height_cm.ceil
+      end
 
       line_items_desc = package.contents.map do |item|
         name = item.variant&.name.presence || 'Item'

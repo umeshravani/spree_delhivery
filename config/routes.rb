@@ -11,6 +11,9 @@ Spree::Core::Engine.add_routes do
       namespace :admin do
         get 'delhivery/metadata', to: 'delhivery#metadata'
         post 'delhivery/ensure_profiles', to: 'delhivery#ensure_profiles'
+        post 'delhivery/rate_preview', to: 'delhivery#rate_preview'
+        get 'delhivery/measurement_coverage', to: 'delhivery#measurement_coverage'
+        get 'delhivery/diagnostics', to: 'delhivery#diagnostics'
       end
     end
   end

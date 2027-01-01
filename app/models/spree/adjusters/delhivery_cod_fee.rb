@@ -41,6 +41,19 @@ module Spree
           store_credit_used = order.respond_to?(:total_applied_store_credit) ? order.total_applied_store_credit.to_d : BigDecimal('0')
           collectible_before_cod = [order_total_before_cod - store_credit_used, BigDecimal('0')].max
 
+          # Prevent duplicated carrier COD charges when selected shipping rate already embeds carrier COD fee
+          rate_already_includes_cod = order.respond_to?(:fulfillments) && order.fulfillments.any? do |f|
+            rate_meta = f.selected_delivery_rate&.metadata
+            rate_meta.is_a?(Hash) && rate_meta['carrier_cod_fee'].to_d.positive? &&
+              integration.preferred_cod_pricing_mode == 'carrier_quote'
+          end
+
+          if rate_already_includes_cod
+            fee.destroy! if fee.persisted?
+            sync_uncaptured_cod_payment!(cod_payment, collectible_before_cod)
+            return
+          end
+
           result = integration.cod_pricing_calculator.calculate(
             order_total_before_cod: collectible_before_cod,
             item_total: order.item_total.to_d,

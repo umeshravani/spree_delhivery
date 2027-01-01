@@ -27,6 +27,24 @@ module SpreeDelhivery
     preference :cod_min_order_amount, :decimal, default: 0.0
     preference :test_mode, :boolean, default: false
 
+    # P4 Shipping & Packaging Preferences
+    preference :enable_surface, :boolean, default: true
+    preference :enable_express, :boolean, default: true
+    preference :live_quote_policy, :string, default: 'live_with_cache'
+    preference :volumetric_divisor, :decimal, default: 5000.0
+    preference :volumetric_rounding, :string, default: 'ceil'
+    preference :rate_failure_policy, :string, default: 'fail_closed'
+    preference :fallback_surface_rate, :decimal, default: 0.0
+    preference :fallback_express_rate, :decimal, default: 0.0
+    preference :missing_measurement_policy, :string, default: 'strict'
+    preference :default_packaging_type, :string, default: 'Box'
+    preference :multi_item_packing_strategy, :string, default: 'one_item_per_box'
+    preference :protective_tare_weight_grams, :decimal, default: 0.0
+    preference :protective_length_cm, :decimal, default: 0.0
+    preference :protective_breadth_cm, :decimal, default: 0.0
+    preference :protective_height_cm, :decimal, default: 0.0
+    preference :default_package_profile_json, :text, default: ''
+
     validates :preferred_api_token, :preferred_client_name, presence: true, if: :active?
     validates :preferred_cod_pricing_mode, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::MODES }, allow_blank: true
     validates :preferred_cod_calculation_rule, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::RULES }, allow_blank: true
@@ -86,12 +104,73 @@ module SpreeDelhivery
       SpreeDelhivery::CodPricing::Calculator.new(cod_pricing_config)
     end
 
+    def packaging_config
+      default_profile = if preferred_default_package_profile_json.present?
+                          JSON.parse(preferred_default_package_profile_json) rescue nil
+                        end
+      {
+        volumetric_divisor: preferred_volumetric_divisor.presence || 5000,
+        volumetric_rounding: preferred_volumetric_rounding.presence || 'ceil',
+        missing_measurement_policy: preferred_missing_measurement_policy.presence || 'strict',
+        default_packaging_type: preferred_default_packaging_type.presence || 'Box',
+        multi_item_packing_strategy: preferred_multi_item_packing_strategy.presence || 'one_item_per_box',
+        protective_tare_weight_grams: preferred_protective_tare_weight_grams || 0,
+        protective_length_cm: preferred_protective_length_cm || 0,
+        protective_breadth_cm: preferred_protective_breadth_cm || 0,
+        protective_height_cm: preferred_protective_height_cm || 0,
+        default_package_profile: default_profile
+      }
+    end
+
     def preview_cod_pricing(order_total:, item_total: nil)
       cod_pricing_calculator.calculate(
         order_total_before_cod: order_total,
         item_total: item_total,
         quote_provider: SpreeDelhivery::CodPricing::QuoteProvider.new(client: nil, amount_aware: false)
       ).to_h
+    end
+
+    def preview_shipping_and_cod(origin_pin:, destination_pin:, parcel_result:, payment_type: 'Pre-paid', cod_amount: 0)
+      primary = parcel_result.primary_parcel
+      surface_quote = if preferred_enable_surface != false
+                        client.calculate_rate_quote(
+                          origin_pin: origin_pin,
+                          destination_pin: destination_pin,
+                          weight_in_grams: parcel_result.total_chargeable_weight_grams,
+                          mode: 'S',
+                          payment_type: payment_type,
+                          length_cm: primary&.length_cm&.ceil,
+                          breadth_cm: primary&.breadth_cm&.ceil,
+                          height_cm: primary&.height_cm&.ceil,
+                          packaging_type: parcel_result.packaging_type,
+                          actual_weight_grams: parcel_result.total_actual_weight_grams,
+                          volumetric_weight_grams: parcel_result.total_volumetric_weight_grams
+                        )
+                      end
+      express_quote = if preferred_enable_express != false
+                        client.calculate_rate_quote(
+                          origin_pin: origin_pin,
+                          destination_pin: destination_pin,
+                          weight_in_grams: parcel_result.total_chargeable_weight_grams,
+                          mode: 'E',
+                          payment_type: payment_type,
+                          length_cm: primary&.length_cm&.ceil,
+                          breadth_cm: primary&.breadth_cm&.ceil,
+                          height_cm: primary&.height_cm&.ceil,
+                          packaging_type: parcel_result.packaging_type,
+                          actual_weight_grams: parcel_result.total_actual_weight_grams,
+                          volumetric_weight_grams: parcel_result.total_volumetric_weight_grams
+                        )
+                      end
+      cod_preview = if payment_type.to_s.casecmp('cod').zero?
+                      preview_cod_pricing(order_total: cod_amount, item_total: cod_amount)
+                    end
+      {
+        parcel: parcel_result.to_h,
+        surface: surface_quote&.to_h,
+        express: express_quote&.to_h,
+        cod_pricing: cod_preview
+      }
     end
 
     def can_connect?
@@ -161,9 +240,10 @@ module SpreeDelhivery
       cod.storefront_visible = true
       cod.save!
 
-      # 4. Ensure stock locations have valid origin pin
-      Spree::StockLocation.where(zipcode: [nil, '']).find_each do |loc|
-        loc.update_columns(zipcode: '110001', city: 'New Delhi', address1: 'Warehouse Hub', country_code: 'IN')
+      # 4. Do NOT overwrite blank stock locations with a hardcoded Delhi PIN; log diagnostics instead.
+      missing_pin_locations = Spree::StockLocation.where(zipcode: [nil, '']).pluck(:id, :name)
+      if missing_pin_locations.any?
+        Rails.logger.warn("[SpreeDelhivery] StockLocations missing origin PIN: #{missing_pin_locations.inspect}")
       end
 
       # 5. Ensure store default delivery profile & reassign products on empty shipping profiles
@@ -199,7 +279,8 @@ module SpreeDelhivery
       @client ||= SpreeDelhivery::Client.new(
         api_token: preferred_api_token,
         client_name: preferred_client_name,
-        test_mode: preferred_test_mode
+        test_mode: preferred_test_mode,
+        store_key: store_id
       )
     end
   end
