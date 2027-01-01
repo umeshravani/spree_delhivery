@@ -233,16 +233,61 @@ module SpreeDelhivery
 
         if positive_decimal(w_val) && positive_decimal(h_val) && positive_decimal(wi_val) && positive_decimal(d_val)
           item_g = MeasurementConverter.to_grams!(w_val, unit: w_unit)
-          l_cm = MeasurementConverter.to_centimeters!(d_val, unit: d_unit) + @protective_l_cm
-          b_cm = MeasurementConverter.to_centimeters!(wi_val, unit: d_unit) + @protective_b_cm
-          h_cm = MeasurementConverter.to_centimeters!(h_val, unit: d_unit) + @protective_h_cm
-
+          is_packed_basis = v_meta['shipping_measurement_basis'] == 'packed_parcel'
           carton_pkg = variant&.respond_to?(:carton_package_type) ? variant.carton_package_type : nil
-          tare_g = if carton_pkg&.weight.present? && carton_pkg.weight.to_d.positive?
-                     MeasurementConverter.to_grams!(carton_pkg.weight, unit: carton_pkg.weight_unit.presence || 'g')
-                   else
-                     @protective_tare_grams
-                   end
+
+          if is_packed_basis
+            l_cm = MeasurementConverter.to_centimeters!(d_val, unit: d_unit)
+            b_cm = MeasurementConverter.to_centimeters!(wi_val, unit: d_unit)
+            h_cm = MeasurementConverter.to_centimeters!(h_val, unit: d_unit)
+            tare_g = 0.to_d
+            readiness_status = 'fully_packed_parcel'
+          elsif carton_pkg.present?
+            c_l = carton_pkg.respond_to?(:length) ? carton_pkg.length : nil
+            c_w = carton_pkg.respond_to?(:width) ? carton_pkg.width : nil
+            c_h = carton_pkg.respond_to?(:height) ? carton_pkg.height : nil
+            c_d_unit = (carton_pkg.respond_to?(:dimensions_unit) ? carton_pkg.dimensions_unit : nil).presence || 'cm'
+            c_w_unit = (carton_pkg.respond_to?(:weight_unit) ? carton_pkg.weight_unit : nil).presence || 'g'
+            tare_g = if carton_pkg.respond_to?(:weight) && carton_pkg.weight.present? && carton_pkg.weight.to_d.positive?
+                       MeasurementConverter.to_grams!(carton_pkg.weight, unit: c_w_unit)
+                     else
+                       0.to_d
+                     end
+
+            if carton_pkg.respond_to?(:max_weight) && positive_decimal(carton_pkg.max_weight)
+              max_g = MeasurementConverter.to_grams!(carton_pkg.max_weight, unit: c_w_unit)
+              if (item_g + tare_g) > max_g
+                raise UnresolvedMeasurementError,
+                      "Packed weight #{(item_g + tare_g).to_f}g for SKU '#{sku || 'unknown'}' exceeds carton max_weight #{max_g.to_f}g."
+              end
+            end
+
+            if positive_decimal(c_l) && positive_decimal(c_w) && positive_decimal(c_h)
+              l_cm = MeasurementConverter.to_centimeters!(c_l, unit: c_d_unit)
+              b_cm = MeasurementConverter.to_centimeters!(c_w, unit: c_d_unit)
+              h_cm = MeasurementConverter.to_centimeters!(c_h, unit: c_d_unit)
+              readiness_status = 'verified_carton_profile'
+            else
+              l_cm = MeasurementConverter.to_centimeters!(d_val, unit: d_unit) + @protective_l_cm
+              b_cm = MeasurementConverter.to_centimeters!(wi_val, unit: d_unit) + @protective_b_cm
+              h_cm = MeasurementConverter.to_centimeters!(h_val, unit: d_unit) + @protective_h_cm
+              tare_g = @protective_tare_grams if tare_g.zero? && @protective_tare_grams.positive?
+              readiness_status = 'estimated_packaging'
+            end
+          else
+            l_cm = MeasurementConverter.to_centimeters!(d_val, unit: d_unit) + @protective_l_cm
+            b_cm = MeasurementConverter.to_centimeters!(wi_val, unit: d_unit) + @protective_b_cm
+            h_cm = MeasurementConverter.to_centimeters!(h_val, unit: d_unit) + @protective_h_cm
+            tare_g = @protective_tare_grams
+            if @protective_tare_grams.positive? || @protective_l_cm.positive? || @protective_b_cm.positive? || @protective_h_cm.positive?
+              readiness_status = 'estimated_packaging'
+            else
+              if @require_packed_for_bare
+                raise UnresolvedMeasurementError, "Variant '#{sku || 'unknown'}' only has bare_product measurements without carton profile or protective allowances."
+              end
+              readiness_status = 'bare_product'
+            end
+          end
 
           return {
             sku: sku,
@@ -254,16 +299,7 @@ module SpreeDelhivery
             packaging_type: normalize_packaging_type(carton_pkg&.kind || @default_packaging_type),
             stackable: [true, 'true', '1', 'yes'].include?(v_meta['stackable'].nil? ? p_meta['stackable'] : v_meta['stackable']),
             source: 'native_variant_measurements',
-            readiness_status: if v_meta['shipping_measurement_basis'] == 'packed_parcel'
-                                'fully_packed_parcel'
-                              elsif carton_pkg.present? || @protective_tare_grams.positive? || @protective_l_cm.positive? || @protective_b_cm.positive? || @protective_h_cm.positive?
-                                'verified_carton_profile'
-                              else
-                                if @require_packed_for_bare
-                                  raise UnresolvedMeasurementError, "Variant '#{sku || 'unknown'}' only has bare_product measurements without carton profile or protective allowances."
-                                end
-                                'bare_product'
-                              end
+            readiness_status: readiness_status
           }
         end
 

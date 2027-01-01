@@ -8,6 +8,7 @@ require_relative '../../../lib/spree_delhivery/packaging/parcel_calculator'
 RSpec.describe SpreeDelhivery::Packaging::ParcelCalculator do
   VariantStub = Struct.new(:sku, :weight, :weight_unit, :height, :width, :depth, :dimensions_unit, :metadata, :product, :carton_package_type, keyword_init: true)
   ProductStub = Struct.new(:metadata, keyword_init: true)
+  PackageTypeStub = Struct.new(:kind, :weight, :weight_unit, :max_weight, :length, :width, :height, :dimensions_unit, keyword_init: true)
   ItemStub = Struct.new(:variant, :quantity, keyword_init: true)
 
   it 'calculates exact R1001 manual parcel fixture (3800g, 126x66x7 cm -> 11642.4g vol, 11643g chargeable)' do
@@ -78,5 +79,90 @@ RSpec.describe SpreeDelhivery::Packaging::ParcelCalculator do
     expect {
       described_class.new(require_packed_for_bare_products: true).calculate([ItemStub.new(variant: v, quantity: 1)])
     }.to raise_error(SpreeDelhivery::UnresolvedMeasurementError, /bare_product/)
+  end
+
+  it 'uses carton_package_type outer dimensions and unit conversion without double-counting protective allowances' do
+    carton = PackageTypeStub.new(
+      kind: 'Box',
+      weight: 0.6,
+      weight_unit: 'kg',
+      max_weight: 10.0,
+      length: 1260,
+      width: 660,
+      height: 70,
+      dimensions_unit: 'mm'
+    )
+    v = VariantStub.new(
+      sku: 'TWX-CARTON-1',
+      weight: 3.2,
+      weight_unit: 'kg',
+      height: 5,
+      width: 60,
+      depth: 120,
+      dimensions_unit: 'cm',
+      metadata: {},
+      carton_package_type: carton
+    )
+
+    calc = described_class.new(
+      protective_tare_weight_grams: 500,
+      protective_length_cm: 5,
+      protective_breadth_cm: 5,
+      protective_height_cm: 2
+    )
+    res = calc.calculate([ItemStub.new(variant: v, quantity: 1)])
+
+    expect(res.readiness_status).to eq('verified_carton_profile')
+    expect(res.total_actual_weight_grams).to eq(BigDecimal('3800')) # 3200g + 600g carton tare (no protective tare double count)
+    expect(res.primary_parcel.length_cm).to eq(BigDecimal('126'))
+    expect(res.primary_parcel.breadth_cm).to eq(BigDecimal('66'))
+    expect(res.primary_parcel.height_cm).to eq(BigDecimal('7'))
+    expect(res.total_chargeable_weight_grams).to eq(11_643)
+  end
+
+  it 'raises UnresolvedMeasurementError when packed weight exceeds carton max_weight' do
+    carton = PackageTypeStub.new(
+      kind: 'Box',
+      weight: 500,
+      weight_unit: 'g',
+      max_weight: 3000,
+      length: 100,
+      width: 50,
+      height: 10,
+      dimensions_unit: 'cm'
+    )
+    v = VariantStub.new(
+      sku: 'OVERWEIGHT-1',
+      weight: 2800,
+      weight_unit: 'g',
+      height: 5,
+      width: 40,
+      depth: 90,
+      dimensions_unit: 'cm',
+      metadata: {},
+      carton_package_type: carton
+    )
+
+    expect {
+      described_class.new.calculate([ItemStub.new(variant: v, quantity: 1)])
+    }.to raise_error(SpreeDelhivery::UnresolvedMeasurementError, /exceeds carton max_weight/)
+  end
+
+  it 'classifies partial protective allowances without carton dimensions as estimated_packaging' do
+    v = VariantStub.new(
+      sku: 'EST-1',
+      weight: 2000,
+      weight_unit: 'g',
+      height: 4,
+      width: 50,
+      depth: 80,
+      dimensions_unit: 'cm',
+      metadata: {}
+    )
+
+    res = described_class.new(protective_tare_weight_grams: 300, protective_length_cm: 2).calculate([ItemStub.new(variant: v, quantity: 1)])
+    expect(res.readiness_status).to eq('estimated_packaging')
+    expect(res.total_actual_weight_grams).to eq(BigDecimal('2300'))
+    expect(res.primary_parcel.length_cm).to eq(BigDecimal('82'))
   end
 end

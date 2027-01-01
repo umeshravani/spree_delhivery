@@ -265,12 +265,27 @@ module SpreeDelhivery
           'readiness_status' => parcel_result.readiness_status,
           'quote_fingerprint' => quote.request_fingerprint,
           'quote_timestamp' => quote.quote_timestamp,
+          'quote_expires_at' => ((Time.iso8601(quote.quote_timestamp.to_s) rescue Time.current) + 900.seconds).iso8601,
           'estimated_transit_days' => quote.estimated_transit_days,
           'carrier_cod_fee' => quote.cod_fee&.to_s('F'),
           'estimated_carrier_cost' => quote.total_amount&.to_s('F'),
           'quote_source' => quote.source
         }.compact
       )
+    end
+
+    def self.quote_stale?(metadata, parcel_result: nil, destination_pin: nil, payment_type: nil, now: Time.current)
+      meta = (metadata || {}).transform_keys(&:to_s)
+      expires_at_str = meta['quote_expires_at']
+      if expires_at_str.present?
+        expires_at = Time.iso8601(expires_at_str.to_s) rescue nil
+        return true if expires_at && now > expires_at
+      end
+      return true if destination_pin.present? && meta['destination_pin'].present? && meta['destination_pin'].to_s != destination_pin.to_s
+      return true if payment_type.present? && meta['payment_type'].present? && meta['payment_type'].to_s != payment_type.to_s
+      return true if parcel_result && meta['allocation_fingerprint'].present? && meta['allocation_fingerprint'].to_s != parcel_result.allocation_fingerprint.to_s
+
+      false
     end
 
     def match_fallback_rate_table(active_integration:, currency:, parcel_result:, origin_pin:, destination_pin:, payment_type:)

@@ -48,6 +48,8 @@ module SpreeDelhivery
     preference :fetch_transit_time, :boolean, default: true
     preference :require_packed_for_bare_products, :boolean, default: false
     preference :consistent_integer_dimensions, :boolean, default: true
+    preference :enable_multi_parcel_manifestation, :boolean, default: true
+    preference :quote_ttl_seconds, :integer, default: 900
 
     validates :preferred_api_token, :preferred_client_name, presence: true, if: :active?
     validates :preferred_cod_pricing_mode, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::MODES }, allow_blank: true

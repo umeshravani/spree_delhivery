@@ -71,26 +71,74 @@ module SpreeDelhivery
         return build_label_purchase(owner, integration, service_level, existing_waybill)
       end
 
+      parcels_for_booking = resolve_parcels_for_manifestation(owner, package, integration)
+      if parcels_for_booking.size > 1 && integration.respond_to?(:preferred_enable_multi_parcel_manifestation) && !integration.preferred_enable_multi_parcel_manifestation
+        raise Spree::Core::LabelPurchaseRefused,
+              "Multi-parcel manifestation is disabled for #{order_ref} (#{parcels_for_booking.size} parcels required)."
+      end
+
+      existing_parcels_meta = owner.respond_to?(:metadata) && owner.metadata.is_a?(Hash) ? Array(owner.metadata['delhivery_parcels']) : []
+
       # 3. Pre-booking Carrier Reconciliation & Idempotency Check:
-      # If previous attempt timed out or crashed, prevent automatic rebooking until carrier confirms package status.
+      # If previous attempt timed out or crashed, reconcile every parcel ref individually.
       if needs_reconciliation
+        recovered_parcels = []
+        lookup_failures = []
+
+        parcels_for_booking.each_with_index do |parcel, idx|
+          parcel_ref = parcels_for_booking.size == 1 ? order_ref : "#{order_ref}-P#{idx + 1}"
+          already = existing_parcels_meta.find { |ep| ep['ref_id'] == parcel_ref && ep['waybill'].present? }
+          if already
+            recovered_parcels << already
+            next
+          end
+
+          begin
+            reconciled = integration.client.find_shipment_by_ref(ref_id: parcel_ref)
+            if reconciled.present? && reconciled[:waybill].present?
+              recovered_parcels << {
+                'parcel_index' => idx + 1,
+                'ref_id' => parcel_ref,
+                'waybill' => reconciled[:waybill],
+                'weight_grams' => parcel['actual_weight_grams'].to_d.ceil,
+                'dimensions_cm' => {
+                  'l' => parcel['length_cm'].to_d.ceil,
+                  'b' => parcel['breadth_cm'].to_d.ceil,
+                  'h' => parcel['height_cm'].to_d.ceil
+                }
+              }
+            end
+          rescue StandardError => e
+            lookup_failures << { ref_id: parcel_ref, error: e.message }
+          end
+        end
+
+        persist_booked_parcels(owner, recovered_parcels) if recovered_parcels.any?
+
+        if lookup_failures.any?
+          record_booking_ambiguous(owner, ref: order_ref)
+          raise Spree::Core::LabelPurchaseRefused,
+                "Carrier lookup failed during reconciliation for #{order_ref} (#{lookup_failures.map { |f| f[:ref_id] }.join(', ')}). Automatic rebooking is paused."
+        end
+
+        if recovered_parcels.size == parcels_for_booking.size
+          primary = recovered_parcels.first
+          finalize_booking(owner, waybill: primary['waybill'], ref_id: order_ref, upload_wbn: primary['upload_wbn'], sort_code: primary['sort_code'])
+          return build_label_purchase(owner, integration, service_level, primary['waybill'], upload_wbn: primary['upload_wbn'], sort_code: primary['sort_code'])
+        elsif recovered_parcels.empty?
+          record_booking_ambiguous(owner, ref: order_ref)
+          raise Spree::Core::LabelPurchaseRefused,
+                "Shipment booking outcome for #{order_ref} is ambiguous following a prior timeout or crash. Automatic rebooking is paused to prevent duplicate carrier manifests. Please verify reference '#{order_ref}' in Delhivery portal (https://one.delhivery.com) or retry once tracking updates."
+        end
+        # Partial recovery: some parcels confirmed booked, remaining parcels confirmed absent -> resume unbooked parcels below.
+        existing_parcels_meta = recovered_parcels
+      elsif parcels_for_booking.size == 1
         existing_booking = integration.client.find_shipment_by_ref(ref_id: order_ref) rescue nil
         if existing_booking.present? && existing_booking[:waybill].present?
           waybill = existing_booking[:waybill]
           finalize_booking(owner, waybill: waybill, ref_id: order_ref)
           return build_label_purchase(owner, integration, service_level, waybill)
-        else
-          record_booking_ambiguous(owner, ref: order_ref)
-          raise Spree::Core::LabelPurchaseRefused, "Shipment booking outcome for #{order_ref} is ambiguous following a prior timeout or crash. Automatic rebooking is paused to prevent duplicate carrier manifests. Please verify reference '#{order_ref}' in Delhivery portal (https://one.delhivery.com) or retry once tracking updates."
         end
-      end
-
-      # Pre-booking check for normal retries
-      existing_booking = integration.client.find_shipment_by_ref(ref_id: order_ref) rescue nil
-      if existing_booking.present? && existing_booking[:waybill].present?
-        waybill = existing_booking[:waybill]
-        finalize_booking(owner, waybill: waybill, ref_id: order_ref)
-        return build_label_purchase(owner, integration, service_level, waybill)
       end
 
       package = owner.to_package
@@ -165,7 +213,6 @@ module SpreeDelhivery
       # Authoritative Weight & Dimension Resolution across ALL parcels:
       # 1. Prefer persisted checkout parcel snapshot (never recalculates historical weight from edited variants).
       # 2. Detect packaging variance if current measurements differ from accepted snapshot.
-      parcels_for_booking = resolve_parcels_for_manifestation(owner, package, integration)
       parcel_cod_amounts = allocate_parcel_cod_amounts(parcels_for_booking, is_cod ? BigDecimal(cod_amount.to_s) : BigDecimal('0'))
 
       line_items_desc = package.contents.map do |item|
@@ -194,7 +241,6 @@ module SpreeDelhivery
       inv_number = (order&.respond_to?(:number) ? order.number : nil).presence || order_ref
 
       # 4. Multi-parcel Outbound API Execution with Partial Booking & Ambiguous Timeout Reconciliation
-      existing_parcels_meta = owner.respond_to?(:metadata) && owner.metadata.is_a?(Hash) ? Array(owner.metadata['delhivery_parcels']) : []
       booked_parcels = []
 
       parcels_for_booking.each_with_index do |parcel, idx|
@@ -308,24 +354,48 @@ module SpreeDelhivery
 
     def cancel_fulfillment(fulfillment)
       integration = integration_for(fulfillment)
-      if integration
-        waybills = []
-        if fulfillment.respond_to?(:metadata) && fulfillment.metadata.is_a?(Hash)
-          waybills.concat(Array(fulfillment.metadata['delhivery_parcels']).filter_map { |p| p['waybill'] })
-        end
-        primary = resolve_existing_waybill(fulfillment)
-        waybills << primary if primary.present?
-        waybills.uniq!
+      return true if integration.nil?
 
-        if waybills.any?
-          results = waybills.map { |wb| integration.client.cancel_shipment(waybill: wb) }
-          clear_booking_waybill_metadata(fulfillment) if results.all?
-        end
+      waybills = []
+      if fulfillment.respond_to?(:metadata) && fulfillment.metadata.is_a?(Hash)
+        waybills.concat(Array(fulfillment.metadata['delhivery_parcels']).filter_map { |p| p['waybill'] })
       end
-      true
+      primary = resolve_existing_waybill(fulfillment)
+      waybills << primary if primary.present?
+      waybills.uniq!
+
+      return true if waybills.empty?
+
+      results = waybills.map do |wb|
+        ok = begin
+               !!integration.client.cancel_shipment(waybill: wb)
+             rescue StandardError => e
+               Rails.logger.warn("[Delhivery] Cancel waybill #{wb} failed: #{e.message}") if defined?(Rails)
+               false
+             end
+        { waybill: wb, cancelled: ok }
+      end
+
+      if results.all? { |r| r[:cancelled] }
+        clear_booking_waybill_metadata(fulfillment)
+        true
+      else
+        failed_waybills = results.reject { |r| r[:cancelled] }.map { |r| r[:waybill] }
+        if fulfillment.respond_to?(:metadata)
+          meta = fulfillment.metadata.is_a?(Hash) ? fulfillment.metadata.dup : {}
+          meta['delhivery_cancellation_status'] = failed_waybills.size == waybills.size ? 'failed' : 'partial_failure'
+          meta['delhivery_cancellation_failures'] = failed_waybills
+          if fulfillment.respond_to?(:update_column) && fulfillment.persisted?
+            fulfillment.update_column(:metadata, meta)
+          elsif fulfillment.respond_to?(:metadata=)
+            fulfillment.metadata = meta
+          end
+        end
+        false
+      end
     rescue StandardError => e
-      Rails.logger.warn("[Delhivery] Cancel fulfillment warning: #{e.message}") if defined?(Rails)
-      true
+      Rails.logger.warn("[Delhivery] Cancel fulfillment error: #{e.message}") if defined?(Rails)
+      false
     end
 
     def refund_label(shipping_label)
@@ -537,6 +607,9 @@ module SpreeDelhivery
         delhivery_sort_code
         delhivery_booking_state
         delhivery_booking_started_at
+        delhivery_parcels
+        delhivery_cancellation_status
+        delhivery_cancellation_failures
       ].each { |key| current_meta.delete(key) }
 
       if owner.respond_to?(:update_column) && owner.persisted?
@@ -554,6 +627,10 @@ module SpreeDelhivery
                  (order.respond_to?(:currency) ? order.currency : nil).presence ||
                  'INR'
 
+      parcels_meta = owner.respond_to?(:metadata) && owner.metadata.is_a?(Hash) ? Array(owner.metadata['delhivery_parcels']) : []
+      waybills = parcels_meta.filter_map { |p| p['waybill'] }
+      waybills = [waybill] if waybills.empty?
+
       Spree::LabelPurchase.new(
         external_id: waybill,
         carrier: SpreeDelhivery::TrackingCarrier::CARRIER_SLUG,
@@ -566,6 +643,8 @@ module SpreeDelhivery
         file_url: pdf_url,
         metadata: {
           'delhivery_waybill' => waybill,
+          'delhivery_waybills' => waybills,
+          'delhivery_parcels' => parcels_meta.presence,
           'delhivery_upload_wbn' => upload_wbn,
           'delhivery_sort_code' => sort_code
         }.compact
