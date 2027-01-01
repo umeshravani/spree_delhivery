@@ -71,6 +71,7 @@ module SpreeDelhivery
         return build_label_purchase(owner, integration, service_level, existing_waybill)
       end
 
+      package = owner.to_package
       parcels_for_booking = resolve_parcels_for_manifestation(owner, package, integration)
       if parcels_for_booking.size > 1 && integration.respond_to?(:preferred_enable_multi_parcel_manifestation) && !integration.preferred_enable_multi_parcel_manifestation
         raise Spree::Core::LabelPurchaseRefused,
@@ -141,7 +142,6 @@ module SpreeDelhivery
         end
       end
 
-      package = owner.to_package
       stock_location = owner.stock_location
       dest_address = resolve_destination_address(owner, order, is_return)
 
