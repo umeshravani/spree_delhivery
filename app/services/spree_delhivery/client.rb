@@ -11,6 +11,7 @@ module SpreeDelhivery
     LIVE_URL    = 'https://track.delhivery.com'
     STAGING_URL = 'https://staging-express.delhivery.com'
     DEFAULT_CACHE_TTL = 120
+    MAX_CACHE_ENTRIES = 1000
     CIRCUIT_FAILURE_THRESHOLD = 5
     CIRCUIT_COOLDOWN_SECONDS = 30
 
@@ -448,7 +449,7 @@ module SpreeDelhivery
     end
 
     def check_circuit!(endpoint_key)
-      key = "#{@base_url}:#{endpoint_key}"
+      key = "#{@store_key}:#{@base_url}:#{endpoint_key}"
       self.class.cache_lock.synchronize do
         state = self.class.circuit_state[key]
         return unless state && state[:open_until] && Time.now < state[:open_until]
@@ -458,7 +459,7 @@ module SpreeDelhivery
     end
 
     def record_circuit_failure(endpoint_key)
-      key = "#{@base_url}:#{endpoint_key}"
+      key = "#{@store_key}:#{@base_url}:#{endpoint_key}"
       self.class.cache_lock.synchronize do
         state = self.class.circuit_state[key] ||= { failures: 0, open_until: nil }
         state[:failures] += 1
@@ -469,7 +470,7 @@ module SpreeDelhivery
     end
 
     def reset_circuit(endpoint_key)
-      key = "#{@base_url}:#{endpoint_key}"
+      key = "#{@store_key}:#{@base_url}:#{endpoint_key}"
       self.class.cache_lock.synchronize do
         self.class.circuit_state.delete(key)
       end
@@ -494,6 +495,10 @@ module SpreeDelhivery
       return unless @cache_ttl.positive?
 
       self.class.cache_lock.synchronize do
+        if self.class.quote_cache.size >= MAX_CACHE_ENTRIES && !self.class.quote_cache.key?(fingerprint)
+          oldest_key = self.class.quote_cache.keys.first
+          self.class.quote_cache.delete(oldest_key) if oldest_key
+        end
         self.class.quote_cache[fingerprint] = {
           quote: quote,
           expires_at: Time.now + @cache_ttl
@@ -502,12 +507,45 @@ module SpreeDelhivery
     end
 
     def deduplicate_request(fingerprint)
+      waiter = nil
+      is_owner = false
       self.class.cache_lock.synchronize do
-        if self.class.inflight.key?(fingerprint)
-          # Avoid holding lock across network call; simple fallback executes cleanly
+        if (existing = self.class.inflight[fingerprint])
+          waiter = existing
+        else
+          waiter = { done: false, result: nil, error: nil, cond: self.class.cache_lock.new_cond }
+          self.class.inflight[fingerprint] = waiter
+          is_owner = true
         end
       end
-      yield
+
+      if is_owner
+        begin
+          result = yield
+          self.class.cache_lock.synchronize do
+            waiter[:result] = result
+            waiter[:done] = true
+            waiter[:cond].broadcast
+            self.class.inflight.delete(fingerprint)
+          end
+          return result
+        rescue StandardError => e
+          self.class.cache_lock.synchronize do
+            waiter[:error] = e
+            waiter[:done] = true
+            waiter[:cond].broadcast
+            self.class.inflight.delete(fingerprint)
+          end
+          raise e
+        end
+      else
+        self.class.cache_lock.synchronize do
+          waiter[:cond].wait_until { waiter[:done] }
+          raise waiter[:error] if waiter[:error]
+
+          return waiter[:result]
+        end
+      end
     end
 
     def build_rate_quote_from_response(response, params:, fingerprint:, actual_weight_grams:, volumetric_weight_grams:)

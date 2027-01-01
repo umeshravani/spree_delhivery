@@ -44,19 +44,36 @@ module SpreeDelhivery
       end
 
       parcel_result = SpreeDelhivery::Packaging::ParcelCalculator.new(active_integration.packaging_config).calculate(package)
-      payment_type = resolve_payment_type(package)
 
-      # Serviceability check (fail closed when destination is unserviceable)
-      svc = active_integration.client.serviceability_details(pin: destination_zip)
-      unless svc[:serviceable]
+      # Strict origin pickup + destination serviceability checks
+      origin_svc = active_integration.client.serviceability_details(pin: origin_zip)
+      unless origin_svc[:serviceable] && origin_svc[:pickup_available]
+        record_diagnostic(active_integration, 'origin_unserviceable', "Origin PIN #{origin_zip} is not pickup-serviceable.")
+        return []
+      end
+
+      dest_svc = active_integration.client.serviceability_details(pin: destination_zip)
+      unless dest_svc[:serviceable]
         record_diagnostic(active_integration, 'unserviceable_pin', "Destination PIN #{destination_zip} is not serviceable.")
         return []
       end
-      if payment_type == 'COD' && !svc[:cod_serviceable]
+
+      cod_selected = cod_payment_selected?(package)
+      if cod_selected && !dest_svc[:cod_serviceable]
         record_diagnostic(active_integration, 'cod_unserviceable_pin', "COD is not serviceable for destination PIN #{destination_zip}.")
+        return []
       end
 
-      package_store = package.try(:store) || package.try(:owner)&.try(:store) || Spree::Current.store
+      # Only request COD-inclusive Kinko quote when carrier_quote mode AND verified amount-aware provider are active.
+      # For fixed, contract_rate, and merchant_absorbed modes, always fetch Pre-paid freight so COD fees are never double-counted.
+      freight_payment_type = if active_integration.preferred_cod_pricing_mode == 'carrier_quote' &&
+                                active_integration.amount_aware_carrier_quote? && cod_selected
+                               'COD'
+                             else
+                               'Pre-paid'
+                             end
+
+      package_store = package.try(:store) || package.try(:owner)&.try(:store) || active_integration.store
       rate_currency = package.try(:currency) || package.try(:owner)&.try(:currency) ||
                       package.try(:order)&.try(:currency) || package_store&.default_currency || 'INR'
 
@@ -69,7 +86,7 @@ module SpreeDelhivery
           origin_pin: origin_zip,
           destination_pin: destination_zip,
           mode: 'E',
-          payment_type: payment_type
+          payment_type: freight_payment_type
         )
         if quote&.available? && quote.total_amount&.positive?
           rates << build_estimate(
@@ -78,7 +95,9 @@ module SpreeDelhivery
             cost: quote.total_amount.round(2),
             currency: rate_currency,
             quote: quote,
-            parcel_result: parcel_result
+            parcel_result: parcel_result,
+            origin_pin: origin_zip,
+            destination_pin: destination_zip
           )
         end
       end
@@ -90,7 +109,7 @@ module SpreeDelhivery
           origin_pin: origin_zip,
           destination_pin: destination_zip,
           mode: 'S',
-          payment_type: payment_type
+          payment_type: freight_payment_type
         )
         if quote&.available? && quote.total_amount&.positive?
           rates << build_estimate(
@@ -99,14 +118,23 @@ module SpreeDelhivery
             cost: quote.total_amount.round(2),
             currency: rate_currency,
             quote: quote,
-            parcel_result: parcel_result
+            parcel_result: parcel_result,
+            origin_pin: origin_zip,
+            destination_pin: destination_zip
           )
         end
       end
 
-      # Explicit merchant-approved fallback policy ONLY (never arbitrary 99/149 defaults)
+      # Genuine merchant-approved fallback rate table (matched by service, weight slab, PIN prefix, packaging)
       if rates.empty? && active_integration.preferred_rate_failure_policy.to_s == 'merchant_fallback_table'
-        rates = explicit_merchant_fallback_rates(active_integration, rate_currency, parcel_result, payment_type)
+        rates = match_fallback_rate_table(
+          active_integration: active_integration,
+          currency: rate_currency,
+          parcel_result: parcel_result,
+          origin_pin: origin_zip,
+          destination_pin: destination_zip,
+          payment_type: freight_payment_type
+        )
       end
 
       persist_package_provenance(package, parcel_result, rates) if rates.any?
@@ -135,7 +163,6 @@ module SpreeDelhivery
       loc = package.respond_to?(:stock_location) ? package.stock_location : nil
       return nil if loc.nil?
 
-      # Enforce store isolation
       if loc.respond_to?(:store_id) && loc.store_id.present? && active_integration.store_id.present? && loc.store_id != active_integration.store_id
         return nil
       end
@@ -143,19 +170,19 @@ module SpreeDelhivery
       loc.zipcode.presence || loc.postal_code.presence
     end
 
-    def resolve_payment_type(package)
+    def cod_payment_selected?(package)
       order = package.try(:order) || package.try(:owner)
       order = order.order if order.respond_to?(:order) && order.order.present?
-      return 'Pre-paid' unless order.respond_to?(:payments)
+      return false unless order.respond_to?(:payments)
 
       cod_active = order.payments.valid.any? do |p|
         p.payment_method&.type == 'Spree::PaymentMethod::DelhiveryCod'
       end
       has_online_session = order.respond_to?(:payment_sessions) &&
                            order.payment_sessions.where(status: %w[pending processing completed]).exists?
-      cod_active && !has_online_session ? 'COD' : 'Pre-paid'
+      cod_active && !has_online_session
     rescue StandardError
-      'Pre-paid'
+      false
     end
 
     def quote_parcels(active_integration:, parcels:, origin_pin:, destination_pin:, mode:, payment_type:)
@@ -178,8 +205,11 @@ module SpreeDelhivery
 
       return nil if quotes.any? { |q| q.nil? || !q.available? }
 
+      tat = if active_integration.preferred_fetch_transit_time != false
+              active_integration.client.expected_tat(origin_pin: origin_pin, destination_pin: destination_pin, mode: mode)
+            end
+
       total_sum = quotes.sum { |q| q.total_amount || BigDecimal('0') }
-      cod_sum = quotes.sum { |q| q.cod_fee || BigDecimal('0') }
       first = quotes.first
 
       SpreeDelhivery::RateQuote.new(
@@ -193,18 +223,30 @@ module SpreeDelhivery
         chargeable_weight_grams: parcels.sum(&:chargeable_weight_grams),
         dimensions_cm: first.dimensions_cm,
         packaging_type: first.packaging_type,
-        base_freight: quotes.sum { |q| q.base_freight || BigDecimal('0') },
-        cod_fee: cod_sum,
-        tax: quotes.sum { |q| q.tax || BigDecimal('0') },
+        base_freight: sum_optional_component(quotes, :base_freight),
+        cod_fee: sum_optional_component(quotes, :cod_fee),
+        fuel_surcharge: sum_optional_component(quotes, :fuel_surcharge),
+        diesel_surcharge: sum_optional_component(quotes, :diesel_surcharge),
+        last_mile_surcharge: sum_optional_component(quotes, :last_mile_surcharge),
+        destination_city_surcharge: sum_optional_component(quotes, :destination_city_surcharge),
+        peak_surcharge: sum_optional_component(quotes, :peak_surcharge),
+        oversized_handling: sum_optional_component(quotes, :oversized_handling),
+        tax: sum_optional_component(quotes, :tax),
         total_amount: total_sum,
         billing_zone: first.billing_zone,
         request_fingerprint: first.request_fingerprint,
+        estimated_transit_days: tat,
         available: total_sum.positive?,
         source: first.source
       )
     end
 
-    def build_estimate(service_level:, name:, cost:, currency:, quote:, parcel_result:)
+    def sum_optional_component(quotes, attr)
+      values = quotes.filter_map { |q| q.public_send(attr) }
+      values.empty? ? nil : values.sum
+    end
+
+    def build_estimate(service_level:, name:, cost:, currency:, quote:, parcel_result:, origin_pin:, destination_pin:)
       Spree::DeliveryRateProvider::Estimate.new(
         carrier: 'Delhivery',
         service_level: service_level,
@@ -214,12 +256,16 @@ module SpreeDelhivery
         metadata: {
           'delhivery_mode' => service_level,
           'payment_type' => quote.payment_type,
+          'origin_pin' => origin_pin,
+          'destination_pin' => destination_pin,
           'chargeable_weight_grams' => parcel_result.total_chargeable_weight_grams,
           'actual_weight_grams' => parcel_result.total_actual_weight_grams.to_s('F'),
           'volumetric_weight_grams' => parcel_result.total_volumetric_weight_grams.to_s('F'),
           'allocation_fingerprint' => parcel_result.allocation_fingerprint,
+          'readiness_status' => parcel_result.readiness_status,
           'quote_fingerprint' => quote.request_fingerprint,
           'quote_timestamp' => quote.quote_timestamp,
+          'estimated_transit_days' => quote.estimated_transit_days,
           'carrier_cod_fee' => quote.cod_fee&.to_s('F'),
           'estimated_carrier_cost' => quote.total_amount&.to_s('F'),
           'quote_source' => quote.source
@@ -227,46 +273,55 @@ module SpreeDelhivery
       )
     end
 
-    def explicit_merchant_fallback_rates(active_integration, currency, parcel_result, payment_type)
+    def match_fallback_rate_table(active_integration:, currency:, parcel_result:, origin_pin:, destination_pin:, payment_type:)
+      rules = active_integration.fallback_rate_rules
+      return [] if rules.empty?
+
+      weight_g = parcel_result.total_chargeable_weight_grams
+      pkg_type = parcel_result.packaging_type.to_s.downcase
       out = []
-      surf = active_integration.preferred_fallback_surface_rate.to_d
-      exp = active_integration.preferred_fallback_express_rate.to_d
-      if active_integration.preferred_enable_surface != false && surf.positive?
+
+      %w[Express Surface].each do |svc_level|
+        next if svc_level == 'Express' && active_integration.preferred_enable_express == false
+        next if svc_level == 'Surface' && active_integration.preferred_enable_surface == false
+
+        matched = rules.find do |r|
+          next false unless r.is_a?(Hash)
+          next false unless r['service_level'].to_s.casecmp(svc_level).zero?
+          next false if r['min_weight_grams'].present? && weight_g < r['min_weight_grams'].to_i
+          next false if r['max_weight_grams'].present? && weight_g > r['max_weight_grams'].to_i
+          next false if r['origin_pin_prefix'].present? && !origin_pin.start_with?(r['origin_pin_prefix'].to_s)
+          next false if r['destination_pin_prefix'].present? && !destination_pin.start_with?(r['destination_pin_prefix'].to_s)
+          next false if r['packaging_type'].present? && r['packaging_type'].to_s.downcase != pkg_type
+
+          r['cost'].to_d.positive?
+        end
+        next unless matched
+
         out << Spree::DeliveryRateProvider::Estimate.new(
           carrier: 'Delhivery',
-          service_level: 'Surface',
-          name: 'Delhivery Surface',
-          cost: surf.round(2),
+          service_level: svc_level,
+          name: svc_level == 'Express' ? 'Delhivery Express (Air)' : 'Delhivery Surface',
+          cost: matched['cost'].to_d.round(2),
           currency: currency,
           metadata: {
-            'delhivery_mode' => 'Surface',
+            'delhivery_mode' => svc_level,
             'payment_type' => payment_type,
             'fallback' => true,
-            'chargeable_weight_grams' => parcel_result.total_chargeable_weight_grams
+            'fallback_rule_matched' => true,
+            'chargeable_weight_grams' => weight_g
           }
         )
       end
-      if active_integration.preferred_enable_express != false && exp.positive?
-        out << Spree::DeliveryRateProvider::Estimate.new(
-          carrier: 'Delhivery',
-          service_level: 'Express',
-          name: 'Delhivery Express (Air)',
-          cost: exp.round(2),
-          currency: currency,
-          metadata: {
-            'delhivery_mode' => 'Express',
-            'payment_type' => payment_type,
-            'fallback' => true,
-            'chargeable_weight_grams' => parcel_result.total_chargeable_weight_grams
-          }
-        )
-      end
+
       out
     end
 
     def persist_package_provenance(package, parcel_result, rates)
       owner = package.respond_to?(:owner) ? package.owner : nil
       return unless owner.respond_to?(:metadata) && owner.respond_to?(:update_column) && owner.persisted?
+      # Never overwrite accepted snapshot on a completed order
+      return if owner.respond_to?(:order) && owner.order&.completed_at.present?
 
       meta = (owner.metadata.is_a?(Hash) ? owner.metadata.dup : {})
       meta['delhivery_parcel_snapshot'] = parcel_result.to_h
@@ -297,12 +352,10 @@ module SpreeDelhivery
     def current_integration(package)
       subject = package.respond_to?(:owner) && package.owner.present? ? package.owner : package
       target = subject.respond_to?(:id) ? subject : (package.respond_to?(:order) ? package.order : nil)
+      store = target.try(:store) || package.try(:store) || Spree::Current.store
+      return nil if store.nil?
 
-      if target.present?
-        integration_for(target) rescue nil || SpreeDelhivery::Integration.active.first
-      else
-        SpreeDelhivery::Integration.active.first
-      end
+      store.integrations.active.find_by(type: self.class.integration_class)
     end
   end
 end

@@ -44,6 +44,10 @@ module SpreeDelhivery
     preference :protective_breadth_cm, :decimal, default: 0.0
     preference :protective_height_cm, :decimal, default: 0.0
     preference :default_package_profile_json, :text, default: ''
+    preference :fallback_rate_table_json, :text, default: '[]'
+    preference :fetch_transit_time, :boolean, default: true
+    preference :require_packed_for_bare_products, :boolean, default: false
+    preference :consistent_integer_dimensions, :boolean, default: true
 
     validates :preferred_api_token, :preferred_client_name, presence: true, if: :active?
     validates :preferred_cod_pricing_mode, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::MODES }, allow_blank: true
@@ -118,8 +122,23 @@ module SpreeDelhivery
         protective_length_cm: preferred_protective_length_cm || 0,
         protective_breadth_cm: preferred_protective_breadth_cm || 0,
         protective_height_cm: preferred_protective_height_cm || 0,
-        default_package_profile: default_profile
+        default_package_profile: default_profile,
+        require_packed_for_bare_products: !!preferred_require_packed_for_bare_products,
+        consistent_integer_dimensions: preferred_consistent_integer_dimensions.nil? ? true : !!preferred_consistent_integer_dimensions
       }
+    end
+
+    def amount_aware_carrier_quote?
+      false
+    end
+
+    def fallback_rate_rules
+      return [] if preferred_fallback_rate_table_json.blank?
+
+      parsed = JSON.parse(preferred_fallback_rate_table_json)
+      parsed.is_a?(Array) ? parsed : []
+    rescue JSON::ParserError
+      []
     end
 
     def preview_cod_pricing(order_total:, item_total: nil)

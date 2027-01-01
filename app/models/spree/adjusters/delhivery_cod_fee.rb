@@ -15,21 +15,20 @@ module Spree
         return if order.is_a?(Spree::Order) && (order.completed_at.present? || frozen_pricing_provenance?)
 
         active_payments = order.payments.reset.valid.to_a
-        cod_payment = active_payments.find do |p|
+        cod_payments = active_payments.select do |p|
           p.payment_method&.type == 'Spree::PaymentMethod::DelhiveryCod'
         end
 
         # If an active non-COD payment session exists (e.g. Razorpay, Stripe), COD is not active
-        if order.respond_to?(:payment_sessions) && order.payment_sessions.where(status: %w[pending processing]).exists?
-          cod_payment = nil
+        if order.respond_to?(:payment_sessions) && order.payment_sessions.where(status: %w[pending processing completed]).exists?
+          cod_payments = []
         end
 
         existing_fees = order.fees.where(label: FEE_LABEL).to_a
         fee = existing_fees.first || order.fees.build(label: FEE_LABEL)
-        # Ensure at most one COD fee exists
         existing_fees.drop(1).each(&:destroy!)
 
-        if cod_payment
+        if cod_payments.any?
           integration = order.store&.integrations&.active&.find_by(type: 'SpreeDelhivery::Integration')
           unless integration
             fee.destroy! if fee.persisted?
@@ -38,19 +37,20 @@ module Spree
 
           existing_fee_amount = fee.persisted? ? fee.amount.to_d : BigDecimal('0')
           order_total_before_cod = [order.total.to_d - existing_fee_amount, BigDecimal('0')].max
-          store_credit_used = order.respond_to?(:total_applied_store_credit) ? order.total_applied_store_credit.to_d : BigDecimal('0')
-          collectible_before_cod = [order_total_before_cod - store_credit_used, BigDecimal('0')].max
+          prepaid_credits = paid_non_cod_amount(active_payments, order)
+          collectible_before_cod = [order_total_before_cod - prepaid_credits, BigDecimal('0')].max
 
-          # Prevent duplicated carrier COD charges when selected shipping rate already embeds carrier COD fee
-          rate_already_includes_cod = order.respond_to?(:fulfillments) && order.fulfillments.any? do |f|
-            rate_meta = f.selected_delivery_rate&.metadata
-            rate_meta.is_a?(Hash) && rate_meta['carrier_cod_fee'].to_d.positive? &&
-              integration.preferred_cod_pricing_mode == 'carrier_quote'
-          end
+          # Prevent duplicated carrier COD charges only when amount-aware carrier_quote mode already embedded carrier COD
+          rate_already_includes_cod = integration.preferred_cod_pricing_mode == 'carrier_quote' &&
+                                      integration.amount_aware_carrier_quote? &&
+                                      order.respond_to?(:fulfillments) && order.fulfillments.any? do |f|
+                                        rate_meta = f.selected_delivery_rate&.metadata
+                                        rate_meta.is_a?(Hash) && rate_meta['carrier_cod_fee'].to_d.positive?
+                                      end
 
           if rate_already_includes_cod
             fee.destroy! if fee.persisted?
-            sync_uncaptured_cod_payment!(cod_payment, collectible_before_cod)
+            sync_uncaptured_cod_payments!(cod_payments, collectible_before_cod)
             return
           end
 
@@ -62,7 +62,13 @@ module Spree
 
           record_provenance!(result)
 
-          if result.eligible && result.customer_cod_fee > 0
+          if !result.eligible
+            fee.destroy! if fee.persisted?
+            mark_uncaptured_cod_payments_ineligible!(cod_payments, result.ineligible_reason)
+            return
+          end
+
+          if result.customer_cod_fee.positive?
             fee.kind = FEE_KIND
             fee.amount = result.customer_cod_fee
             fee.cart_id = order.id if order.is_a?(Spree::Cart) && fee.respond_to?(:cart_id=)
@@ -72,13 +78,23 @@ module Spree
             fee.destroy! if fee.persisted?
           end
 
-          sync_uncaptured_cod_payment!(cod_payment, collectible_before_cod + (result.eligible ? result.customer_cod_fee : BigDecimal('0')))
+          sync_uncaptured_cod_payments!(cod_payments, collectible_before_cod + result.customer_cod_fee)
         else
           fee.destroy! if fee.persisted?
         end
       end
 
       private
+
+      def paid_non_cod_amount(active_payments, order)
+        non_cod_paid = active_payments.sum do |p|
+          next BigDecimal('0') if p.payment_method&.type == 'Spree::PaymentMethod::DelhiveryCod'
+          %w[completed paid captured].include?(p.status.to_s) ? p.amount.to_d : BigDecimal('0')
+        end
+        store_credit = order.respond_to?(:total_applied_store_credit) ? order.total_applied_store_credit.to_d : BigDecimal('0')
+        gift_card = order.respond_to?(:gift_card_total) ? order.gift_card_total.to_d : BigDecimal('0')
+        non_cod_paid + store_credit + gift_card
+      end
 
       def frozen_pricing_provenance?
         order.respond_to?(:metadata) &&
@@ -94,14 +110,31 @@ module Spree
           'currency' => order.currency,
           'frozen' => false
         )
-        order.update_column(:metadata, meta) if order.persisted?
+        meta['delhivery_cod_ineligible'] = result.eligible ? nil : result.ineligible_reason
+        order.update_column(:metadata, meta.compact) if order.persisted?
       end
 
-      def sync_uncaptured_cod_payment!(cod_payment, target_collectible)
-        return unless %w[checkout pending].include?(cod_payment.status.to_s)
-        return if cod_payment.amount.to_d == target_collectible.round(2)
+      def mark_uncaptured_cod_payments_ineligible!(cod_payments, _reason)
+        cod_payments.each do |p|
+          next unless %w[checkout pending].include?(p.status.to_s)
 
-        cod_payment.update_columns(amount: target_collectible.round(2), updated_at: Time.current)
+          p.update_columns(status: 'invalid', updated_at: Time.current)
+        end
+      end
+
+      def sync_uncaptured_cod_payments!(cod_payments, target_collectible)
+        uncaptured = cod_payments.select { |p| %w[checkout pending].include?(p.status.to_s) }
+        return if uncaptured.empty?
+
+        # Reconcile uncaptured COD payments while never mutating completed/captured payments
+        captured_cod = cod_payments.sum { |p| %w[completed paid captured].include?(p.status.to_s) ? p.amount.to_d : BigDecimal('0') }
+        remaining = [target_collectible.round(2) - captured_cod, BigDecimal('0')].max
+
+        primary = uncaptured.first
+        primary.update_columns(amount: remaining, updated_at: Time.current) if primary.amount.to_d != remaining
+        uncaptured.drop(1).each do |extra|
+          extra.update_columns(amount: BigDecimal('0'), updated_at: Time.current) if extra.amount.to_d != BigDecimal('0')
+        end
       end
     end
   end

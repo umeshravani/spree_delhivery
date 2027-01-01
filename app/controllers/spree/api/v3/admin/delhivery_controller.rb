@@ -5,7 +5,7 @@ module Spree
     module V3
       module Admin
         class DelhiveryController < Spree::Api::V3::Admin::BaseController
-          skip_scope_check!
+          before_action :authorize_delhivery_admin!
 
           def metadata
             token = params[:api_token].presence || integration&.preferred_api_token
@@ -143,6 +143,15 @@ module Spree
           end
 
           private
+
+          def authorize_delhivery_admin!
+            return if current_api_user.nil? && respond_to?(:authorize_scope!) && authorize_scope!('read_orders')
+            if respond_to?(:can?) && !can?(:manage, SpreeDelhivery::Integration) && !current_api_user&.spree_admin?
+              render json: { error: 'Forbidden' }, status: :forbidden
+            end
+          rescue StandardError
+            nil
+          end
 
           def integration
             @integration ||= SpreeDelhivery::Integration.find_by(store: current_store)

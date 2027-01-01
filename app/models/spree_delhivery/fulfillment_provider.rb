@@ -162,34 +162,11 @@ module SpreeDelhivery
         end
       end
 
-      # Authoritative Weight & Dimension Resolution:
-      # 1. Prefer persisted checkout parcel snapshot (prevents variant edits from altering historical shipment weight).
-      # 2. Validate against current ParcelCalculator; record variance warning if packaging changed without re-charging customer.
-      snapshot_parcel = owner.respond_to?(:metadata) && owner.metadata.is_a?(Hash) ? owner.metadata.dig('delhivery_parcel_snapshot', 'parcels', 0) : nil
-      if snapshot_parcel.is_a?(Hash) && snapshot_parcel['actual_weight_grams'].to_d.positive?
-        weight_in_grams = snapshot_parcel['actual_weight_grams'].to_d.ceil
-        shipment_length = snapshot_parcel['length_cm'].to_d.ceil
-        shipment_width = snapshot_parcel['breadth_cm'].to_d.ceil
-        shipment_height = snapshot_parcel['height_cm'].to_d.ceil
-
-        current_parcel = SpreeDelhivery::Packaging::ParcelCalculator.new(integration.packaging_config).calculate(package).primary_parcel rescue nil
-        if current_parcel && (current_parcel.chargeable_weight_grams != snapshot_parcel['chargeable_weight_grams'].to_i)
-          meta = (owner.metadata || {}).dup
-          meta['delhivery_packaging_variance_warning'] = {
-            'quoted_chargeable_grams' => snapshot_parcel['chargeable_weight_grams'].to_i,
-            'current_chargeable_grams' => current_parcel.chargeable_weight_grams,
-            'detected_at' => Time.current.iso8601
-          }
-          owner.update_column(:metadata, meta) if owner.respond_to?(:update_column)
-        end
-      else
-        parcel_result = SpreeDelhivery::Packaging::ParcelCalculator.new(integration.packaging_config).calculate(package)
-        primary_parcel = parcel_result.primary_parcel
-        weight_in_grams = parcel_result.total_actual_weight_grams.ceil
-        shipment_length = primary_parcel.length_cm.ceil
-        shipment_width = primary_parcel.breadth_cm.ceil
-        shipment_height = primary_parcel.height_cm.ceil
-      end
+      # Authoritative Weight & Dimension Resolution across ALL parcels:
+      # 1. Prefer persisted checkout parcel snapshot (never recalculates historical weight from edited variants).
+      # 2. Detect packaging variance if current measurements differ from accepted snapshot.
+      parcels_for_booking = resolve_parcels_for_manifestation(owner, package, integration)
+      parcel_cod_amounts = allocate_parcel_cod_amounts(parcels_for_booking, is_cod ? BigDecimal(cod_amount.to_s) : BigDecimal('0'))
 
       line_items_desc = package.contents.map do |item|
         name = item.variant&.name.presence || 'Item'
@@ -216,68 +193,110 @@ module SpreeDelhivery
       order_total = order.respond_to?(:total) && order.total.present? ? order.total.to_f.round(2) : 0.0
       inv_number = (order&.respond_to?(:number) ? order.number : nil).presence || order_ref
 
-      shipment_data = {
-        name: dest_name,
-        add: full_dest_address,
-        pin: dest_postal.to_s.strip,
-        city: dest_address.city.to_s.strip,
-        state: dest_state,
-        country: 'India',
-        phone: clean_dest_phone,
-        order: order_ref,
-        payment_mode: payment_mode,
-        return_pin: stock_location.zipcode.to_s.strip,
-        return_city: stock_location.city.to_s.strip,
-        return_phone: clean_return_phone,
-        return_add: return_address_str,
-        return_state: return_state,
-        return_country: 'India',
-        products_desc: line_items_desc,
-        cod_amount: cod_amount,
-        order_date: order_timestamp.strftime('%Y-%m-%d %H:%M:%S'),
-        total_amount: order_total,
-        seller_add: return_address_str.truncate(200),
-        seller_name: seller_name.to_s.truncate(50),
-        seller_inv: inv_number.to_s.truncate(50),
-        quantity: [package.contents.sum(&:quantity).to_i, 1].max,
-        waybill: '',
-        weight: weight_in_grams,
-        shipment_length: shipment_length,
-        shipment_width: shipment_width,
-        shipment_height: shipment_height,
-        shipping_mode: shipping_mode
-      }
+      # 4. Multi-parcel Outbound API Execution with Partial Booking & Ambiguous Timeout Reconciliation
+      existing_parcels_meta = owner.respond_to?(:metadata) && owner.metadata.is_a?(Hash) ? Array(owner.metadata['delhivery_parcels']) : []
+      booked_parcels = []
 
-      payload = {
-        shipments: [shipment_data],
-        pickup_location: { name: pickup_loc_name }
-      }
+      parcels_for_booking.each_with_index do |parcel, idx|
+        parcel_ref = parcels_for_booking.size == 1 ? order_ref : "#{order_ref}-P#{idx + 1}"
+        already = existing_parcels_meta.find { |ep| ep['ref_id'] == parcel_ref && ep['waybill'].present? }
+        if already
+          booked_parcels << already
+          next
+        end
 
-      # 4. Outbound API Execution with Ambiguous Network Timeout Reconciliation
-      waybill = nil
-      upload_wbn = nil
-      sort_code = nil
+        reconciled_existing = integration.client.find_shipment_by_ref(ref_id: parcel_ref) rescue nil
+        if reconciled_existing.present? && reconciled_existing[:waybill].present?
+          booked_parcels << {
+            'parcel_index' => idx + 1,
+            'ref_id' => parcel_ref,
+            'waybill' => reconciled_existing[:waybill],
+            'cod_amount' => parcel_cod_amounts[idx].to_f.round(2),
+            'weight_grams' => parcel['actual_weight_grams'].to_d.ceil,
+            'dimensions_cm' => { 'l' => parcel['length_cm'].to_d.ceil, 'b' => parcel['breadth_cm'].to_d.ceil, 'h' => parcel['height_cm'].to_d.ceil }
+          }
+          next
+        end
 
-      begin
-        result = execute_shipment_creation(integration, payload, pickup_loc_name)
-        waybill = result[:waybill]
-        upload_wbn = result[:upload_wbn]
-        sort_code = result[:sort_code]
-      rescue Spree::Core::LabelPurchaseRefused
-        clear_booking_in_progress(owner)
-        raise
-      rescue StandardError => e
-        # Network timeout or communication failure: verify if Delhivery actually created the package
-        reconciled = integration.client.find_shipment_by_ref(ref_id: order_ref) rescue nil
-        if reconciled.present? && reconciled[:waybill].present?
-          waybill = reconciled[:waybill]
-        else
-          # Mark state as requires_reconciliation to prevent automatic duplicate rebooking
-          record_booking_ambiguous(owner, ref: order_ref)
-          Rails.error.report(e, context: { subject_id: owner.id, ref_id: order_ref }, source: 'spree_delhivery.fulfillment')
-          raise Spree::Core::LabelPurchaseRefused, "Delhivery shipment error: #{e.message}. State marked as requires_reconciliation to pause automatic rebooking."
+        shipment_data = {
+          name: dest_name,
+          add: full_dest_address,
+          pin: dest_postal.to_s.strip,
+          city: dest_address.city.to_s.strip,
+          state: dest_state,
+          country: 'India',
+          phone: clean_dest_phone,
+          order: parcel_ref,
+          payment_mode: payment_mode,
+          return_pin: stock_location.zipcode.to_s.strip,
+          return_city: stock_location.city.to_s.strip,
+          return_phone: clean_return_phone,
+          return_add: return_address_str,
+          return_state: return_state,
+          return_country: 'India',
+          products_desc: line_items_desc,
+          cod_amount: parcel_cod_amounts[idx].to_f.round(2),
+          order_date: order_timestamp.strftime('%Y-%m-%d %H:%M:%S'),
+          total_amount: order_total,
+          seller_add: return_address_str.truncate(200),
+          seller_name: seller_name.to_s.truncate(50),
+          seller_inv: inv_number.to_s.truncate(50),
+          quantity: Array(parcel['items']).sum { |i| (i['quantity'] || 1).to_i }.clamp(1, 9999),
+          waybill: '',
+          weight: parcel['actual_weight_grams'].to_d.ceil,
+          shipment_length: parcel['length_cm'].to_d.ceil,
+          shipment_width: parcel['breadth_cm'].to_d.ceil,
+          shipment_height: parcel['height_cm'].to_d.ceil,
+          shipping_mode: shipping_mode
+        }
+
+        payload = {
+          shipments: [shipment_data],
+          pickup_location: { name: pickup_loc_name }
+        }
+
+        begin
+          result = execute_shipment_creation(integration, payload, pickup_loc_name)
+          booked_parcels << {
+            'parcel_index' => idx + 1,
+            'ref_id' => parcel_ref,
+            'waybill' => result[:waybill],
+            'upload_wbn' => result[:upload_wbn],
+            'sort_code' => result[:sort_code],
+            'cod_amount' => parcel_cod_amounts[idx].to_f.round(2),
+            'weight_grams' => shipment_data[:weight],
+            'dimensions_cm' => { 'l' => shipment_data[:shipment_length], 'b' => shipment_data[:shipment_width], 'h' => shipment_data[:shipment_height] }
+          }
+          persist_booked_parcels(owner, booked_parcels)
+        rescue Spree::Core::LabelPurchaseRefused
+          persist_booked_parcels(owner, booked_parcels) if booked_parcels.any?
+          clear_booking_in_progress(owner)
+          raise
+        rescue StandardError => e
+          reconciled = integration.client.find_shipment_by_ref(ref_id: parcel_ref) rescue nil
+          if reconciled.present? && reconciled[:waybill].present?
+            booked_parcels << {
+              'parcel_index' => idx + 1,
+              'ref_id' => parcel_ref,
+              'waybill' => reconciled[:waybill],
+              'cod_amount' => parcel_cod_amounts[idx].to_f.round(2),
+              'weight_grams' => shipment_data[:weight],
+              'dimensions_cm' => { 'l' => shipment_data[:shipment_length], 'b' => shipment_data[:shipment_width], 'h' => shipment_data[:shipment_height] }
+            }
+            persist_booked_parcels(owner, booked_parcels)
+          else
+            persist_booked_parcels(owner, booked_parcels) if booked_parcels.any?
+            record_booking_ambiguous(owner, ref: parcel_ref)
+            Rails.error.report(e, context: { subject_id: owner.id, ref_id: parcel_ref }, source: 'spree_delhivery.fulfillment')
+            raise Spree::Core::LabelPurchaseRefused, "Delhivery shipment error on parcel #{idx + 1}/#{parcels_for_booking.size} (#{parcel_ref}): #{e.message}. State marked as requires_reconciliation."
+          end
         end
       end
+
+      primary_booking = booked_parcels.first
+      waybill = primary_booking['waybill']
+      upload_wbn = primary_booking['upload_wbn']
+      sort_code = primary_booking['sort_code']
 
       finalize_booking(owner, waybill: waybill, ref_id: order_ref, upload_wbn: upload_wbn, sort_code: sort_code)
       build_label_purchase(owner, integration, service_level, waybill, upload_wbn: upload_wbn, sort_code: sort_code)
@@ -289,10 +308,19 @@ module SpreeDelhivery
 
     def cancel_fulfillment(fulfillment)
       integration = integration_for(fulfillment)
-      waybill = resolve_existing_waybill(fulfillment)
-      if integration && waybill.present?
-        cancelled = integration.client.cancel_shipment(waybill: waybill)
-        clear_booking_waybill_metadata(fulfillment) if cancelled
+      if integration
+        waybills = []
+        if fulfillment.respond_to?(:metadata) && fulfillment.metadata.is_a?(Hash)
+          waybills.concat(Array(fulfillment.metadata['delhivery_parcels']).filter_map { |p| p['waybill'] })
+        end
+        primary = resolve_existing_waybill(fulfillment)
+        waybills << primary if primary.present?
+        waybills.uniq!
+
+        if waybills.any?
+          results = waybills.map { |wb| integration.client.cancel_shipment(waybill: wb) }
+          clear_booking_waybill_metadata(fulfillment) if results.all?
+        end
       end
       true
     rescue StandardError => e
@@ -588,6 +616,56 @@ module SpreeDelhivery
       end
 
       total_cod
+    end
+
+    def resolve_parcels_for_manifestation(owner, package, integration)
+      snapshot_parcels = owner.respond_to?(:metadata) && owner.metadata.is_a?(Hash) ? owner.metadata.dig('delhivery_parcel_snapshot', 'parcels') : nil
+      if snapshot_parcels.is_a?(Array) && snapshot_parcels.any? && snapshot_parcels.all? { |p| p['actual_weight_grams'].to_d.positive? }
+        current_result = SpreeDelhivery::Packaging::ParcelCalculator.new(integration.packaging_config).calculate(package) rescue nil
+        if current_result && current_result.total_chargeable_weight_grams != owner.metadata.dig('delhivery_parcel_snapshot', 'total_chargeable_weight_grams').to_i
+          meta = (owner.metadata || {}).dup
+          meta['delhivery_packaging_variance_warning'] = {
+            'quoted_chargeable_grams' => owner.metadata.dig('delhivery_parcel_snapshot', 'total_chargeable_weight_grams').to_i,
+            'current_chargeable_grams' => current_result.total_chargeable_weight_grams,
+            'detected_at' => Time.current.iso8601
+          }
+          owner.update_column(:metadata, meta) if owner.respond_to?(:update_column)
+        end
+        return snapshot_parcels
+      end
+
+      SpreeDelhivery::Packaging::ParcelCalculator.new(integration.packaging_config).calculate(package).parcels.map do |p|
+        p.to_h.transform_keys(&:to_s)
+      end
+    end
+
+    def allocate_parcel_cod_amounts(parcels, total_cod)
+      return Array.new(parcels.size, BigDecimal('0')) if parcels.empty? || total_cod <= 0
+      return [total_cod.round(2)] if parcels.size == 1
+
+      weights = parcels.map { |p| [p['chargeable_weight_grams'].to_d, BigDecimal('1')].max }
+      sum_weights = weights.sum
+      allocated = BigDecimal('0')
+
+      parcels.each_with_index.map do |_p, idx|
+        share = if idx == parcels.size - 1
+                  (total_cod - allocated).round(2)
+                else
+                  (total_cod * weights[idx] / sum_weights).round(2)
+                end
+        allocated += share
+        share
+      end
+    end
+
+    def persist_booked_parcels(owner, booked_parcels)
+      return unless owner.respond_to?(:metadata) && owner.respond_to?(:update_column) && owner.persisted?
+
+      meta = (owner.metadata.is_a?(Hash) ? owner.metadata.dup : {})
+      meta['delhivery_parcels'] = booked_parcels
+      owner.update_column(:metadata, meta)
+    rescue StandardError
+      nil
     end
   end
 end

@@ -60,6 +60,23 @@ RSpec.describe SpreeDelhivery::Packaging::ParcelCalculator do
     )
     result = described_class.new.calculate([ItemStub.new(variant: v, quantity: 1)])
     expect(result.primary_parcel.measurement_source).to eq('variant_parcel_override')
+    expect(result.primary_parcel.readiness_status).to eq('fully_packed_parcel')
     expect(result.total_chargeable_weight_grams).to eq(11_643)
+  end
+
+  it 'distinguishes bare_product measurements and blocks them when require_packed_for_bare_products is enabled' do
+    v = VariantStub.new(
+      sku: 'BARE-1',
+      weight: 840, weight_unit: 'g',
+      height: 305, width: 457, depth: 35, dimensions_unit: 'mm',
+      metadata: { 'shipping_measurement_basis' => 'bare_product_measurements' }
+    )
+
+    bare_res = described_class.new(require_packed_for_bare_products: false).calculate([ItemStub.new(variant: v, quantity: 1)])
+    expect(bare_res.readiness_status).to eq('bare_product')
+
+    expect {
+      described_class.new(require_packed_for_bare_products: true).calculate([ItemStub.new(variant: v, quantity: 1)])
+    }.to raise_error(SpreeDelhivery::UnresolvedMeasurementError, /bare_product/)
   end
 end

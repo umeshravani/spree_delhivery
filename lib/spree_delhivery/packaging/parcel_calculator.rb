@@ -24,6 +24,7 @@ module SpreeDelhivery
         :index, :items, :actual_weight_grams, :volumetric_weight_grams,
         :chargeable_weight_grams, :length_cm, :breadth_cm, :height_cm,
         :packaging_type, :tare_weight_grams, :measurement_source,
+        :readiness_status,
         keyword_init: true
       ) do
         def to_h
@@ -38,7 +39,8 @@ module SpreeDelhivery
             height_cm: height_cm.to_s('F'),
             packaging_type: packaging_type,
             tare_weight_grams: tare_weight_grams.to_s('F'),
-            measurement_source: measurement_source
+            measurement_source: measurement_source,
+            readiness_status: readiness_status
           }
         end
       end
@@ -46,7 +48,7 @@ module SpreeDelhivery
       Result = Struct.new(
         :parcels, :total_actual_weight_grams, :total_volumetric_weight_grams,
         :total_chargeable_weight_grams, :packaging_type, :allocation_fingerprint,
-        :warnings,
+        :readiness_status, :warnings,
         keyword_init: true
       ) do
         def primary_parcel
@@ -61,6 +63,7 @@ module SpreeDelhivery
             total_chargeable_weight_grams: total_chargeable_weight_grams,
             packaging_type: packaging_type,
             allocation_fingerprint: allocation_fingerprint,
+            readiness_status: readiness_status,
             warnings: warnings
           }
         end
@@ -77,6 +80,8 @@ module SpreeDelhivery
         @protective_b_cm = non_negative_decimal(config[:protective_breadth_cm])
         @protective_h_cm = non_negative_decimal(config[:protective_height_cm])
         @default_package_profile = config[:default_package_profile]
+        @require_packed_for_bare = !!config[:require_packed_for_bare_products]
+        @consistent_integer_dims = config.key?(:consistent_integer_dimensions) ? !!config[:consistent_integer_dimensions] : true
       end
 
       # Calculates validated parcels for a package, fulfillment, or explicit item specs.
@@ -113,6 +118,7 @@ module SpreeDelhivery
         total_vol = parcels.sum(&:volumetric_weight_grams)
         total_chg = parcels.sum(&:chargeable_weight_grams)
         fingerprint = Digest::SHA256.hexdigest(parcels.map(&:to_h).to_json)
+        readiness = parcels.any? { |p| p.readiness_status == 'bare_product' } ? 'bare_product' : (parcels.first&.readiness_status || 'fully_packed_parcel')
 
         Result.new(
           parcels: parcels,
@@ -121,6 +127,7 @@ module SpreeDelhivery
           total_chargeable_weight_grams: total_chg,
           packaging_type: parcels.first&.packaging_type || @default_packaging_type,
           allocation_fingerprint: fingerprint,
+          readiness_status: readiness,
           warnings: warnings
         )
       end
@@ -246,7 +253,17 @@ module SpreeDelhivery
             height_cm: h_cm,
             packaging_type: normalize_packaging_type(carton_pkg&.kind || @default_packaging_type),
             stackable: [true, 'true', '1', 'yes'].include?(v_meta['stackable'].nil? ? p_meta['stackable'] : v_meta['stackable']),
-            source: 'native_variant_measurements'
+            source: 'native_variant_measurements',
+            readiness_status: if v_meta['shipping_measurement_basis'] == 'packed_parcel'
+                                'fully_packed_parcel'
+                              elsif carton_pkg.present? || @protective_tare_grams.positive? || @protective_l_cm.positive? || @protective_b_cm.positive? || @protective_h_cm.positive?
+                                'verified_carton_profile'
+                              else
+                                if @require_packed_for_bare
+                                  raise UnresolvedMeasurementError, "Variant '#{sku || 'unknown'}' only has bare_product measurements without carton profile or protective allowances."
+                                end
+                                'bare_product'
+                              end
           }
         end
 
@@ -273,7 +290,8 @@ module SpreeDelhivery
           height_cm: MeasurementConverter.to_centimeters!(h['height'], unit: d_unit),
           packaging_type: normalize_packaging_type(h['packaging_type'] || @default_packaging_type),
           stackable: !!h['stackable'],
-          source: source
+          source: source,
+          readiness_status: source == 'variant_parcel_override' ? 'fully_packed_parcel' : 'verified_carton_profile'
         }
       end
 
@@ -283,8 +301,12 @@ module SpreeDelhivery
         b_cm = spec[:breadth_cm]
         h_cm = spec[:height_cm] * quantity_in_box
 
+        dim_l = @consistent_integer_dims ? BigDecimal(l_cm.ceil) : l_cm
+        dim_b = @consistent_integer_dims ? BigDecimal(b_cm.ceil) : b_cm
+        dim_h = @consistent_integer_dims ? BigDecimal(h_cm.ceil) : h_cm
+
         vol_g = MeasurementConverter.volumetric_weight_grams(
-          length_cm: l_cm, breadth_cm: b_cm, height_cm: h_cm, divisor: @volumetric_divisor
+          length_cm: dim_l, breadth_cm: dim_b, height_cm: dim_h, divisor: @volumetric_divisor
         )
         chg_g = MeasurementConverter.chargeable_weight_grams(
           actual_grams: actual_g, volumetric_grams: vol_g, rounding: @rounding, packaging_type: spec[:packaging_type]
@@ -296,12 +318,13 @@ module SpreeDelhivery
           actual_weight_grams: actual_g,
           volumetric_weight_grams: vol_g,
           chargeable_weight_grams: chg_g,
-          length_cm: l_cm,
-          breadth_cm: b_cm,
-          height_cm: h_cm,
+          length_cm: dim_l,
+          breadth_cm: dim_b,
+          height_cm: dim_h,
           packaging_type: spec[:packaging_type],
           tare_weight_grams: spec[:tare_weight_grams],
-          measurement_source: spec[:source]
+          measurement_source: spec[:source],
+          readiness_status: spec[:readiness_status] || 'fully_packed_parcel'
         )
       end
 

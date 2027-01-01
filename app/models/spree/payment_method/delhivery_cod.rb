@@ -91,6 +91,29 @@ module Spree
         false
       end
 
+      def available_for_order?(order)
+        return true if order.nil? || !order.respond_to?(:store) || order.store.nil?
+
+        integration = order.store.integrations.active.find_by(type: 'SpreeDelhivery::Integration')
+        return false unless integration
+
+        amount = order.respond_to?(:total) ? order.total.to_d : BigDecimal('0')
+        min_amt = integration.preferred_cod_min_order_amount.to_d
+        max_amt = integration.preferred_cod_max_collectible_amount.to_d
+        return false if min_amt.positive? && amount < min_amt
+        return false if max_amt.positive? && amount > max_amt
+
+        ship_pin = order.respond_to?(:ship_address) ? (order.ship_address&.postal_code || order.ship_address&.zipcode) : nil
+        if ship_pin.present?
+          svc = integration.client.serviceability_details(pin: ship_pin)
+          return false unless svc[:serviceable] && svc[:cod_serviceable]
+        end
+
+        true
+      rescue StandardError
+        false
+      end
+
       private
 
       def simulated_successful_billing_response
