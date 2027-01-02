@@ -93,11 +93,22 @@ export interface DelhiveryDiagnosticsResponse {
 
 export interface DelhiveryRateQuoteSide {
   available?: boolean
+  http_status?: number
+  error_message?: string
   source?: string
+  packaging_type?: string
   total_amount?: number
+  gross_amount?: number
   base_freight?: number
   cod_fee?: number
+  cod_amount_aware?: boolean
   fuel_surcharge?: number
+  diesel_surcharge?: number
+  last_mile_surcharge?: number
+  peak_surcharge?: number
+  cgst?: number
+  sgst?: number
+  igst?: number
   tax?: number
   estimated_transit_days?: number
   billing_zone?: string

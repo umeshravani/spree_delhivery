@@ -64,14 +64,26 @@ module SpreeDelhivery
 
           quotes["#{label.downcase}_#{payment_type.downcase.tr('-', '_')}"] = {
             available: quote&.available? || false,
+            http_status: quote&.http_status,
+            error_message: quote&.error_message,
             source: quote&.source,
+            packaging_type: quote&.packaging_type,
             total_amount: quote&.total_amount&.to_f,
+            gross_amount: quote&.gross_amount&.to_f,
             base_freight: quote&.base_freight&.to_f,
             cod_fee: quote&.cod_fee&.to_f,
+            cod_amount_aware: quote&.cod_amount_aware || false,
             fuel_surcharge: quote&.fuel_surcharge&.to_f,
+            diesel_surcharge: quote&.diesel_surcharge&.to_f,
+            last_mile_surcharge: quote&.last_mile_surcharge&.to_f,
+            peak_surcharge: quote&.peak_surcharge&.to_f,
+            cgst: quote&.cgst&.to_f,
+            sgst: quote&.sgst&.to_f,
+            igst: quote&.igst&.to_f,
             tax: quote&.tax&.to_f,
+            other_charges: quote&.other_charges.presence,
             billing_zone: quote&.billing_zone
-          }
+          }.compact
         end
       end
 

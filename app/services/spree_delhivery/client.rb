@@ -135,7 +135,7 @@ module SpreeDelhivery
 
       norm_mode = mode.to_s.upcase == 'S' ? 'S' : 'E'
       norm_pt = payment_type.to_s.casecmp('cod').zero? ? 'COD' : 'Pre-paid'
-      ipkg = packaging_type.to_s.casecmp('flyer').zero? ? 'Flyer' : 'Box'
+      ipkg = self.class.normalize_ipkg_type!(packaging_type)
 
       params = {
         'md' => norm_mode,
@@ -548,8 +548,27 @@ module SpreeDelhivery
       end
     end
 
+    SUPPORTED_IPKG_TYPES = %w[box empty bagl_box flyer].freeze
+    KNOWN_CHARGE_KEYS = %w[
+      charge_DL charge_COD charge_FS charge_DPH charge_DIESEL
+      charge_LM charge_DC charge_PEAK charge_ROV
+    ].freeze
+
+    def self.normalize_ipkg_type!(packaging_type)
+      raw = packaging_type.to_s.strip
+      raise InvalidPackagingTypeError, 'Packaging type is required (allowed: box, empty, bagl_box, flyer)' if raw.empty?
+
+      normalized = raw.downcase.tr(' -', '_')
+      unless SUPPORTED_IPKG_TYPES.include?(normalized)
+        raise InvalidPackagingTypeError,
+              "Unsupported Delhivery ipkg_type '#{packaging_type}'. Allowed values: #{SUPPORTED_IPKG_TYPES.join(', ')}."
+      end
+      normalized
+    end
+
     def build_rate_quote_from_response(response, params:, fingerprint:, actual_weight_grams:, volumetric_weight_grams:)
       unless response&.success?
+        err_msg = extract_sanitized_kinko_error(response)
         return RateQuote.new(
           mode: params['md'],
           payment_type: params['pt'],
@@ -562,7 +581,9 @@ module SpreeDelhivery
           packaging_type: params['ipkg_type'],
           request_fingerprint: fingerprint,
           available: false,
-          error_message: "HTTP #{response&.status || 'unknown'}"
+          http_status: response&.status,
+          cod_amount_aware: false,
+          error_message: err_msg
         )
       end
 
@@ -571,14 +592,30 @@ module SpreeDelhivery
       first_quote = {} unless first_quote.is_a?(Hash)
 
       tax_obj = first_quote['tax_data'].is_a?(Hash) ? first_quote['tax_data'] : {}
+      cgst = tax_obj['CGST']
+      sgst = tax_obj['SGST']
+      igst = tax_obj['IGST']
       tax_sum = if tax_obj.any?
                   %w[CGST SGST IGST service_tax].sum { |k| tax_obj[k].to_d }
                 else
-                  first_quote['tax']
+                  first_quote['tax']&.to_d
                 end
 
+      gross = first_quote['gross_amount']&.to_d
       total = first_quote['total_amount']
       available = total.present? && total.to_d.positive?
+
+      other_charges = first_quote.each_with_object({}) do |(k, v), h|
+        next unless k.to_s.start_with?('charge_')
+        next if KNOWN_CHARGE_KEYS.include?(k.to_s)
+        next if v.nil? || v.to_s.strip.empty?
+
+        h[k.to_s] = v.to_d.to_s('F')
+      end
+
+      reconciled_diff = if gross && total.present?
+                          ((gross + (tax_sum || BigDecimal('0'))) - total.to_d).round(2)
+                        end
 
       RateQuote.new(
         mode: params['md'],
@@ -593,19 +630,40 @@ module SpreeDelhivery
         base_freight: first_quote['charge_DL'],
         cod_fee: first_quote['charge_COD'],
         fuel_surcharge: first_quote['charge_FS'],
-        diesel_surcharge: first_quote['charge_DIESEL'],
+        diesel_surcharge: first_quote['charge_DPH'].presence || first_quote['charge_DIESEL'],
         last_mile_surcharge: first_quote['charge_LM'],
         destination_city_surcharge: first_quote['charge_DC'],
         peak_surcharge: first_quote['charge_PEAK'],
         oversized_handling: first_quote['charge_ROV'],
+        other_charges: other_charges,
+        gross_amount: gross,
+        cgst: cgst,
+        sgst: sgst,
+        igst: igst,
         tax: tax_sum,
         total_amount: total,
+        reconciled_difference: reconciled_diff,
         billing_zone: first_quote['zone'],
         request_fingerprint: fingerprint,
         available: available,
         source: test_mode? ? 'delhivery_kinko_staging' : 'delhivery_kinko_api',
+        http_status: response.status,
+        cod_amount_aware: false,
         error_message: available ? nil : 'Zero or missing total_amount from Delhivery API'
       )
+    end
+
+    def extract_sanitized_kinko_error(response)
+      status = response&.status || 'unknown'
+      body = parse_json(response&.body)
+      msg = if body.is_a?(Hash)
+              body['error'] || body['rmk'] || body['message'] || body.dig('data', 'error')
+            elsif body.is_a?(Array) && body.first.is_a?(Hash)
+              body.first['error'] || body.first['rmk']
+            end
+      msg = msg.to_s.gsub(/token\s*[=:]\s*\S+/i, '[REDACTED]').strip
+      msg = msg.length > 200 ? "#{msg[0, 197]}..." : msg
+      msg.empty? ? "HTTP #{status}" : "HTTP #{status}: #{msg}"
     end
 
     def parse_json(str)

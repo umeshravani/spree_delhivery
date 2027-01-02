@@ -14,10 +14,11 @@ module SpreeDelhivery
                 :dimensions_cm, :packaging_type,
                 :base_freight, :cod_fee, :fuel_surcharge, :diesel_surcharge,
                 :last_mile_surcharge, :destination_city_surcharge, :peak_surcharge,
-                :oversized_handling, :tax, :total_amount,
+                :oversized_handling, :other_charges, :gross_amount,
+                :cgst, :sgst, :igst, :tax, :total_amount, :reconciled_difference,
                 :billing_zone, :currency, :quote_timestamp,
                 :request_fingerprint, :available, :estimated_transit_days,
-                :source, :error_message
+                :source, :http_status, :cod_amount_aware, :error_message
 
     def initialize(attrs = {})
       @carrier = attrs[:carrier] || 'Delhivery'
@@ -30,7 +31,7 @@ module SpreeDelhivery
       @volumetric_weight_grams = to_decimal(attrs[:volumetric_weight_grams])
       @chargeable_weight_grams = attrs[:chargeable_weight_grams].to_i
       @dimensions_cm = attrs[:dimensions_cm] || {}
-      @packaging_type = attrs[:packaging_type] || 'Box'
+      @packaging_type = attrs[:packaging_type] || 'box'
 
       @base_freight = to_decimal(attrs[:base_freight])
       @cod_fee = to_decimal(attrs[:cod_fee])
@@ -40,8 +41,14 @@ module SpreeDelhivery
       @destination_city_surcharge = to_decimal(attrs[:destination_city_surcharge])
       @peak_surcharge = to_decimal(attrs[:peak_surcharge])
       @oversized_handling = to_decimal(attrs[:oversized_handling])
+      @other_charges = attrs[:other_charges].is_a?(Hash) ? attrs[:other_charges] : {}
+      @gross_amount = to_decimal(attrs[:gross_amount])
+      @cgst = to_decimal(attrs[:cgst])
+      @sgst = to_decimal(attrs[:sgst])
+      @igst = to_decimal(attrs[:igst])
       @tax = to_decimal(attrs[:tax])
       @total_amount = to_decimal(attrs[:total_amount])
+      @reconciled_difference = to_decimal(attrs[:reconciled_difference])
 
       @billing_zone = attrs[:billing_zone]
       @currency = attrs[:currency] || 'INR'
@@ -50,6 +57,8 @@ module SpreeDelhivery
       @available = attrs.key?(:available) ? !!attrs[:available] : @total_amount&.positive?
       @estimated_transit_days = attrs[:estimated_transit_days]
       @source = attrs[:source] || 'delhivery_kinko_api'
+      @http_status = attrs[:http_status]
+      @cod_amount_aware = attrs.key?(:cod_amount_aware) ? !!attrs[:cod_amount_aware] : false
       @error_message = attrs[:error_message]
     end
 
@@ -78,8 +87,14 @@ module SpreeDelhivery
         destination_city_surcharge: destination_city_surcharge&.to_s('F'),
         peak_surcharge: peak_surcharge&.to_s('F'),
         oversized_handling: oversized_handling&.to_s('F'),
+        other_charges: other_charges.presence,
+        gross_amount: gross_amount&.to_s('F'),
+        cgst: cgst&.to_s('F'),
+        sgst: sgst&.to_s('F'),
+        igst: igst&.to_s('F'),
         tax: tax&.to_s('F'),
         total_amount: total_amount&.to_s('F'),
+        reconciled_difference: reconciled_difference&.to_s('F'),
         billing_zone: billing_zone,
         currency: currency,
         quote_timestamp: quote_timestamp,
@@ -87,6 +102,8 @@ module SpreeDelhivery
         available: available?,
         estimated_transit_days: estimated_transit_days,
         source: source,
+        http_status: http_status,
+        cod_amount_aware: cod_amount_aware,
         error_message: error_message
       }.compact
     end

@@ -70,7 +70,7 @@ RSpec.describe SpreeDelhivery::Client do
       'l' => '126',
       'b' => '66',
       'h' => '7',
-      'ipkg_type' => 'Box'
+      'ipkg_type' => 'box'
     )
     expect(quote.available?).to be(true)
     expect(quote.total_amount).to eq(BigDecimal('692.08'))

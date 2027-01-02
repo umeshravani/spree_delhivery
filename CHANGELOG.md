@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [6.4.2] — P4.4A Kinko Live Quotation & `ipkg_type` Hotfix
+
+### Fixed
+- Normalized `ipkg_type` wire values in `SpreeDelhivery::Client` (`Box` -> `box`, `flyer`, `empty`, `bagl_box`) and rejected unsupported packaging types with `SpreeDelhivery::InvalidPackagingTypeError` before calling Kinko.
+- Mapped Kinko `charge_DPH` (with fallback `charge_DIESEL`) to `diesel_surcharge`, preserved `gross_amount`, `cgst`, `sgst`, `igst`, unknown `charge_*` keys (`other_charges`), `reconciled_difference`, `http_status`, and `cod_amount_aware: false` on `SpreeDelhivery::RateQuote`.
+- Sanitized HTTP 4xx/5xx Kinko error bodies via `extract_sanitized_kinko_error` and surfaced full breakdown + HTTP status + `Fixed B2C` vs `Amount-Aware` COD indicator in `LiveQuoteVerifier` and `@umeshravani/spree-delhivery-dashboard@6.4.2` (`RateCalculatorCard`).
+
+---
+
 ## [6.4.1] — P4.3.1 Scoped Authorization, Tile Navigation & Masked Token Hotfix
 
 ### Fixed

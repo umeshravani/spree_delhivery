@@ -233,13 +233,19 @@ module SpreeDelhivery
         destination_city_surcharge: sum_optional_component(quotes, :destination_city_surcharge),
         peak_surcharge: sum_optional_component(quotes, :peak_surcharge),
         oversized_handling: sum_optional_component(quotes, :oversized_handling),
+        gross_amount: sum_optional_component(quotes, :gross_amount),
+        cgst: sum_optional_component(quotes, :cgst),
+        sgst: sum_optional_component(quotes, :sgst),
+        igst: sum_optional_component(quotes, :igst),
         tax: sum_optional_component(quotes, :tax),
         total_amount: total_sum,
         billing_zone: first.billing_zone,
         request_fingerprint: first.request_fingerprint,
         estimated_transit_days: tat,
         available: total_sum.positive?,
-        source: first.source
+        source: first.source,
+        http_status: first.http_status,
+        cod_amount_aware: first.cod_amount_aware
       )
     end
 

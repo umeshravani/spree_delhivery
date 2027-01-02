@@ -7,6 +7,8 @@ module SpreeDelhivery
 
   class InvalidLocationError < Error; end
 
+  class InvalidPackagingTypeError < Error; end
+
   class RateUnavailableError < Error; end
 
   class ServiceabilityError < Error; end

@@ -421,20 +421,47 @@ export function RateCalculatorCard({
                       </CardTitle>
                       <CardDescription className="text-xs">
                         {quote?.source ? `Source: ${quote.source}` : 'Service disabled or unquoted'}
+                        {quote?.http_status != null && ` · HTTP ${quote.http_status}`}
+                        {quote?.packaging_type && ` · pkg=${quote.packaging_type}`}
                         {quote?.estimated_transit_days != null && ` · Est. ${quote.estimated_transit_days} days`}
                       </CardDescription>
                     </CardHeader>
+                    {quote?.error_message && !quote?.available && (
+                      <CardContent className="text-destructive text-xs">
+                        {quote.error_message}
+                      </CardContent>
+                    )}
                     {quote?.available && (
                       <CardContent className="grid grid-cols-2 gap-1 text-xs">
                         {quote.base_freight != null && (
                           <>
-                            <span className="text-muted-foreground">Freight</span>
+                            <span className="text-muted-foreground">Base Freight (DL)</span>
                             <span className="text-right">₹{Number(quote.base_freight).toFixed(2)}</span>
+                          </>
+                        )}
+                        {quote.diesel_surcharge != null && Number(quote.diesel_surcharge) > 0 && (
+                          <>
+                            <span className="text-muted-foreground">Diesel Surcharge (DPH)</span>
+                            <span className="text-right">₹{Number(quote.diesel_surcharge).toFixed(2)}</span>
+                          </>
+                        )}
+                        {quote.last_mile_surcharge != null && Number(quote.last_mile_surcharge) > 0 && (
+                          <>
+                            <span className="text-muted-foreground">Last Mile (LM)</span>
+                            <span className="text-right">₹{Number(quote.last_mile_surcharge).toFixed(2)}</span>
+                          </>
+                        )}
+                        {quote.peak_surcharge != null && Number(quote.peak_surcharge) > 0 && (
+                          <>
+                            <span className="text-muted-foreground">Peak Surcharge</span>
+                            <span className="text-right">₹{Number(quote.peak_surcharge).toFixed(2)}</span>
                           </>
                         )}
                         {quote.cod_fee != null && Number(quote.cod_fee) > 0 && (
                           <>
-                            <span className="text-muted-foreground">Carrier COD Fee</span>
+                            <span className="text-muted-foreground">
+                              Carrier COD ({quote.cod_amount_aware ? 'Amount-Aware' : 'Fixed B2C'})
+                            </span>
                             <span className="text-right">₹{Number(quote.cod_fee).toFixed(2)}</span>
                           </>
                         )}
@@ -444,9 +471,17 @@ export function RateCalculatorCard({
                             <span className="text-right">₹{Number(quote.fuel_surcharge).toFixed(2)}</span>
                           </>
                         )}
+                        {quote.gross_amount != null && (
+                          <>
+                            <span className="text-muted-foreground">Gross Amount</span>
+                            <span className="text-right">₹{Number(quote.gross_amount).toFixed(2)}</span>
+                          </>
+                        )}
                         {quote.tax != null && Number(quote.tax) > 0 && (
                           <>
-                            <span className="text-muted-foreground">GST / Tax</span>
+                            <span className="text-muted-foreground">
+                              GST{quote.cgst != null || quote.sgst != null ? ` (CGST ₹${Number(quote.cgst ?? 0).toFixed(2)} + SGST ₹${Number(quote.sgst ?? 0).toFixed(2)})` : ''}
+                            </span>
                             <span className="text-right">₹{Number(quote.tax).toFixed(2)}</span>
                           </>
                         )}
