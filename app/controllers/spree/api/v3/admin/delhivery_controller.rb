@@ -1,11 +1,16 @@
 # frozen_string_literal: true
 
+require 'csv'
+
 module Spree
   module Api
     module V3
       module Admin
         class DelhiveryController < Spree::Api::V3::Admin::BaseController
           before_action :authorize_delhivery_admin!
+
+          VALID_WEIGHT_UNITS = %w[g kg lb oz].freeze
+          VALID_DIMENSION_UNITS = %w[mm cm m in ft].freeze
 
           def metadata
             token = params[:api_token].presence || integration&.preferred_api_token
@@ -27,7 +32,7 @@ module Spree
               }
             end
 
-            client = SpreeDelhivery::Client.new(api_token: token, test_mode: test_mode)
+            client = SpreeDelhivery::Client.new(api_token: token, test_mode: test_mode, store_key: current_store.id)
             connected = client.check_pincode(current_store.default_stock_location&.zipcode || '110001')
 
             pickup_locations = client.fetch_pickup_locations
@@ -40,6 +45,15 @@ module Spree
               has_delhivery_profile: profile_status[:assigned],
               delhivery_info: profile_status
             }
+          rescue StandardError => e
+            render json: {
+              connected: false,
+              error: e.message,
+              clients: [],
+              pickup_locations: [],
+              has_delhivery_profile: check_delhivery_profiles_status[:assigned],
+              delhivery_info: check_delhivery_profiles_status
+            }, status: :ok
           end
 
           def ensure_profiles
@@ -62,7 +76,7 @@ module Spree
             integ = integration
             return render json: { error: 'Delhivery integration is not configured' }, status: :unprocessable_entity unless integ
 
-            origin_pin = params[:origin_pin].presence
+            origin_pin = params[:origin_pin].to_s.strip.presence
             if origin_pin.blank? && params[:stock_location_id].present?
               loc = current_store.stock_locations.find_by(id: params[:stock_location_id])
               origin_pin = loc&.zipcode.presence || loc&.postal_code.presence
@@ -70,28 +84,13 @@ module Spree
             origin_pin ||= current_store.default_stock_location&.zipcode.presence
 
             destination_pin = params[:destination_pin].to_s.strip
-            return render json: { error: 'origin_pin and destination_pin are required' }, status: :unprocessable_entity if origin_pin.blank? || destination_pin.blank?
+            return render json: { error: 'Origin PIN and Destination PIN are required' }, status: :unprocessable_entity if origin_pin.blank? || destination_pin.blank?
+
+            origin_svc = integ.client.serviceability_details(pin: origin_pin)
+            dest_svc = integ.client.serviceability_details(pin: destination_pin)
 
             calculator = SpreeDelhivery::Packaging::ParcelCalculator.new(integ.packaging_config)
-            parcel_result = if params[:variant_id].present?
-                              variant = Spree::Variant.joins(:product).where(spree_products: { store_id: current_store.id }).find_by(id: params[:variant_id])
-                              return render json: { error: 'Variant not found in current store' }, status: :not_found unless variant
-
-                              calculator.calculate([{ variant: variant, quantity: (params[:quantity] || 1).to_i }])
-                            else
-                              calculator.calculate(
-                                manual_parcel: {
-                                  weight: params[:weight],
-                                  weight_unit: params[:weight_unit] || 'g',
-                                  length: params[:length],
-                                  breadth: params[:breadth] || params[:width],
-                                  height: params[:height],
-                                  dimensions_unit: params[:dimensions_unit] || 'cm',
-                                  packaging_type: params[:packaging_type] || 'Box',
-                                  quantity: (params[:quantity] || 1).to_i
-                                }
-                              )
-                            end
+            parcel_result = build_preview_parcel_result(calculator)
 
             payment_type = params[:payment_type].to_s.casecmp('cod').zero? ? 'COD' : 'Pre-paid'
             cod_amount = BigDecimal((params[:cod_amount] || 0).to_s)
@@ -103,30 +102,298 @@ module Spree
               cod_amount: cod_amount
             )
 
-            render json: preview
+            ttl = (integ.preferred_quote_ttl_seconds.presence || 900).to_i
+            ttl = 900 if ttl <= 0
+            now = Time.current
+
+            render json: preview.merge(
+              origin_pin: origin_pin,
+              destination_pin: destination_pin,
+              origin_serviceable: origin_svc[:serviceable] && origin_svc[:pickup_available],
+              destination_serviceable: dest_svc[:serviceable],
+              destination_cod_serviceable: dest_svc[:cod_serviceable],
+              volumetric_divisor: integ.packaging_config[:volumetric_divisor].to_f,
+              quote_ttl_seconds: ttl,
+              quote_timestamp: now.iso8601,
+              quote_expires_at: (now + ttl.seconds).iso8601
+            )
           rescue SpreeDelhivery::Error => e
             render json: { error: e.message }, status: :unprocessable_entity
           end
 
-          # Read-only shipping measurement coverage report for current store
+          # Read-only shipping measurement coverage & packaging readiness report for current store
           def measurement_coverage
-            variants = Spree::Variant.joins(product: :stores)
-                                     .where(spree_stores: { id: current_store.id }, deleted_at: nil)
-                                     .where(spree_products: { deleted_at: nil, status: 'active' })
-                                     .distinct
+            variants = store_active_variants_scope
+                       .includes(:product, :carton_package_type, option_values: :option_type)
+                       .order('spree_products.name ASC, spree_variants.id ASC')
 
             total = variants.count
-            missing_weight = variants.where('weight IS NULL OR weight <= 0').count
-            missing_dims = variants.where('height IS NULL OR height <= 0 OR width IS NULL OR width <= 0 OR depth IS NULL OR depth <= 0').count
+            missing_weight = variants.where('spree_variants.weight IS NULL OR spree_variants.weight <= 0').count
+            missing_dims = variants.where(
+              'spree_variants.height IS NULL OR spree_variants.height <= 0 OR ' \
+              'spree_variants.width IS NULL OR spree_variants.width <= 0 OR ' \
+              'spree_variants.depth IS NULL OR spree_variants.depth <= 0'
+            ).count
+
+            integ = integration
+            pkg_config = integ&.packaging_config || {}
+            has_protective = pkg_config[:protective_tare_weight_grams].to_d.positive? ||
+                             pkg_config[:protective_length_cm].to_d.positive? ||
+                             pkg_config[:protective_breadth_cm].to_d.positive? ||
+                             pkg_config[:protective_height_cm].to_d.positive?
+
+            readiness_counts = {
+              'fully_packed_parcel' => 0,
+              'verified_carton_profile' => 0,
+              'estimated_packaging' => 0,
+              'bare_product' => 0,
+              'unresolved' => 0
+            }
+
+            filter = params[:filter].to_s
+            query = params[:q].to_s.strip.downcase
+
+            serialized_variants = []
+            variants.find_each do |v|
+              status = classify_variant_readiness(v, has_protective: has_protective)
+              readiness_counts[status] += 1
+
+              next if filter == 'unresolved' && status != 'unresolved'
+              next if filter == 'bare_product' && status != 'bare_product'
+              next if filter == 'verified' && !%w[fully_packed_parcel verified_carton_profile].include?(status)
+
+              if query.present?
+                hay = "#{v.sku} #{v.product&.name}".downcase
+                next unless hay.include?(query)
+              end
+
+              next if serialized_variants.size >= 100
+
+              serialized_variants << serialize_packaging_variant(v, status)
+            end
+
             invalid_locations = current_store.stock_locations.where(zipcode: [nil, '']).pluck(:id, :name)
+            package_types = if defined?(Spree::PackageType)
+                              Spree::PackageType.where(store_id: current_store.id).order(:name).map do |pt|
+                                {
+                                  id: pt.id,
+                                  prefixed_id: pt.respond_to?(:prefixed_id) ? pt.prefixed_id : pt.id.to_s,
+                                  name: pt.name,
+                                  kind: pt.kind,
+                                  length: pt.length&.to_f,
+                                  width: pt.width&.to_f,
+                                  height: pt.height&.to_f,
+                                  dimensions_unit: pt.dimensions_unit,
+                                  weight: pt.weight&.to_f,
+                                  max_weight: pt.max_weight&.to_f,
+                                  weight_unit: pt.weight_unit,
+                                  default: pt.default
+                                }
+                              end
+                            else
+                              []
+                            end
+
+            stock_locations = current_store.stock_locations.order(:name).map do |loc|
+              {
+                id: loc.id,
+                name: loc.name,
+                zipcode: loc.zipcode.presence || loc.try(:postal_code),
+                default: loc.default
+              }
+            end
 
             render json: {
               total_variants: total,
               missing_weight_count: missing_weight,
               missing_dimensions_count: missing_dims,
-              complete_count: [total - [missing_weight, missing_dims].max, 0].max,
-              stock_locations_missing_pin: invalid_locations.map { |id, name| { id: id, name: name } }
+              complete_count: [total - readiness_counts['unresolved'], 0].max,
+              readiness_breakdown: readiness_counts,
+              stock_locations_missing_pin: invalid_locations.map { |id, name| { id: id, name: name } },
+              stock_locations: stock_locations,
+              package_types: package_types,
+              variants: serialized_variants
             }
+          end
+
+          def assign_packaging
+            variant_ids = Array(params[:variant_ids]).map(&:to_i).uniq.reject(&:zero?)
+            return render json: { error: 'variant_ids are required' }, status: :unprocessable_entity if variant_ids.empty?
+
+            carton_id = params[:carton_package_type_id].presence
+            if carton_id.present? && defined?(Spree::PackageType)
+              carton = Spree::PackageType.where(store_id: current_store.id).find_by(id: carton_id)
+              return render json: { error: 'PackageType not found in current store' }, status: :not_found unless carton
+            end
+
+            basis = params[:shipping_measurement_basis].presence
+            if basis.present? && !%w[bare_product_measurements packed_parcel].include?(basis)
+              return render json: { error: 'Invalid shipping_measurement_basis' }, status: :unprocessable_entity
+            end
+
+            dry_run = ActiveModel::Type::Boolean.new.cast(params[:dry_run])
+            variants = store_active_variants_scope.where(id: variant_ids).to_a
+            return render json: { error: 'No matching variants found in current store' }, status: :not_found if variants.empty?
+
+            unless dry_run
+              ActiveRecord::Base.transaction do
+                variants.each do |v|
+                  meta = (v.metadata || {}).deep_dup
+                  meta['shipping_measurement_basis'] = basis if basis.present?
+                  attrs = { metadata: meta }
+                  attrs[:carton_package_type_id] = carton_id.present? ? carton_id.to_i : nil if v.respond_to?(:carton_package_type_id=)
+                  v.update!(attrs)
+                end
+              end
+            end
+
+            render json: {
+              dry_run: !!dry_run,
+              updated_count: variants.size,
+              variant_ids: variants.map(&:id),
+              carton_package_type_id: carton_id&.to_i,
+              shipping_measurement_basis: basis
+            }
+          end
+
+          def export_packaging_csv
+            variants = store_active_variants_scope.includes(:product, option_values: :option_type).order(:id)
+            csv_data = CSV.generate(headers: true) do |csv|
+              csv << %w[
+                variant_id sku product_name options_text
+                weight weight_unit height width depth dimensions_unit
+                carton_package_type_id measurement_basis
+              ]
+              variants.find_each do |v|
+                meta = v.metadata.is_a?(Hash) ? v.metadata : {}
+                csv << [
+                  v.id,
+                  v.sku,
+                  v.product&.name,
+                  format_options(v),
+                  v.weight&.to_s('F'),
+                  v.weight_unit.presence || 'g',
+                  v.height&.to_s('F'),
+                  v.width&.to_s('F'),
+                  v.depth&.to_s('F'),
+                  v.dimensions_unit.presence || 'cm',
+                  v.try(:carton_package_type_id),
+                  meta['shipping_measurement_basis'].presence || 'bare_product_measurements'
+                ]
+              end
+            end
+
+            send_data csv_data, filename: "delhivery-packaging-#{current_store.code}.csv", type: 'text/csv'
+          end
+
+          def import_packaging_csv
+            raw_csv = params[:csv_content].presence || params[:file]&.read
+            return render json: { error: 'csv_content or file is required' }, status: :unprocessable_entity if raw_csv.blank?
+
+            dry_run = params[:dry_run].nil? ? true : ActiveModel::Type::Boolean.new.cast(params[:dry_run])
+            rows = CSV.parse(raw_csv, headers: true)
+
+            errors = []
+            updates = []
+            seen_ids = Set.new
+
+            rows.each_with_index do |row, idx|
+              line_no = idx + 2
+              vid = row['variant_id'].to_s.strip
+              if vid.blank?
+                errors << "Line #{line_no}: variant_id is required"
+                next
+              end
+              if seen_ids.include?(vid)
+                errors << "Line #{line_no}: duplicate variant_id #{vid}"
+                next
+              end
+              seen_ids << vid
+
+              variant = store_active_variants_scope.find_by(id: vid)
+              unless variant
+                errors << "Line #{line_no}: variant #{vid} not found in current store"
+                next
+              end
+
+              w = decimal_or_nil(row['weight'])
+              h = decimal_or_nil(row['height'])
+              wi = decimal_or_nil(row['width'])
+              d = decimal_or_nil(row['depth'])
+              wu = row['weight_unit'].to_s.strip.downcase.presence || 'g'
+              du = row['dimensions_unit'].to_s.strip.downcase.presence || 'cm'
+
+              unless VALID_WEIGHT_UNITS.include?(wu)
+                errors << "Line #{line_no}: invalid weight_unit '#{wu}'"
+                next
+              end
+              unless VALID_DIMENSION_UNITS.include?(du)
+                errors << "Line #{line_no}: invalid dimensions_unit '#{du}'"
+                next
+              end
+              unless positive?(w) && positive?(h) && positive?(wi) && positive?(d)
+                errors << "Line #{line_no}: weight, height, width, and depth must be positive"
+                next
+              end
+
+              carton_id = row['carton_package_type_id'].to_s.strip.presence
+              if carton_id.present? && defined?(Spree::PackageType)
+                unless Spree::PackageType.where(store_id: current_store.id).exists?(id: carton_id)
+                  errors << "Line #{line_no}: carton_package_type_id #{carton_id} not found in current store"
+                  next
+                end
+              end
+
+              updates << {
+                variant: variant,
+                weight: w,
+                weight_unit: wu,
+                height: h,
+                width: wi,
+                depth: d,
+                dimensions_unit: du,
+                carton_package_type_id: carton_id&.to_i,
+                measurement_basis: row['measurement_basis'].to_s.strip.presence
+              }
+            end
+
+            if errors.any?
+              return render json: { dry_run: dry_run, valid: false, errors: errors, candidate_count: 0, updated_count: 0 }, status: :unprocessable_entity
+            end
+
+            updated_count = 0
+            unless dry_run
+              ActiveRecord::Base.transaction do
+                updates.each do |u|
+                  v = u[:variant]
+                  meta = (v.metadata || {}).deep_dup
+                  meta['shipping_measurement_basis'] = u[:measurement_basis] if u[:measurement_basis].present?
+                  meta['shipping_measurement_source'] = 'delhivery_csv_import'
+                  attrs = {
+                    weight: u[:weight],
+                    weight_unit: u[:weight_unit],
+                    height: u[:height],
+                    width: u[:width],
+                    depth: u[:depth],
+                    dimensions_unit: u[:dimensions_unit],
+                    metadata: meta
+                  }
+                  attrs[:carton_package_type_id] = u[:carton_package_type_id] if v.respond_to?(:carton_package_type_id=)
+                  v.update!(attrs)
+                  updated_count += 1
+                end
+              end
+            end
+
+            render json: {
+              dry_run: dry_run,
+              valid: true,
+              candidate_count: updates.size,
+              updated_count: updated_count,
+              errors: []
+            }
+          rescue CSV::MalformedCSVError => e
+            render json: { dry_run: true, valid: false, errors: ["Malformed CSV: #{e.message}"], candidate_count: 0, updated_count: 0 }, status: :unprocessable_entity
           end
 
           # Read-only diagnostics for recent quote errors & configuration validation
@@ -157,18 +424,127 @@ module Spree
             @integration ||= SpreeDelhivery::Integration.find_by(store: current_store)
           end
 
-          def check_delhivery_profiles_status
-            delhivery_profile = Spree::DeliveryProfile.find_by('LOWER(name) = ? AND store_id = ?', 'delhivery', current_store.id)
+          def store_active_variants_scope
+            Spree::Variant.joins(:product)
+                          .where(spree_products: { store_id: current_store.id, deleted_at: nil, status: 'active' }, deleted_at: nil)
+          end
 
-            delhivery_methods = Spree::DeliveryMethod.where(store_id: current_store.id).select do |m|
-              m.name.to_s =~ /delhivery/i ||
-                m.code.to_s =~ /delhivery/i ||
-                m.rate_provider.to_s =~ /delhivery/i ||
-                m.fulfillment_provider.to_s =~ /delhivery/i ||
-                (m.respond_to?(:services) && m.services.any? { |s| s.carrier.to_s =~ /delhivery/i || s.service.to_s =~ /delhivery/i })
+          def build_preview_parcel_result(calculator)
+            if params[:variant_id].present?
+              variant = Spree::Variant.joins(:product).where(spree_products: { store_id: current_store.id }).find_by(id: params[:variant_id])
+              raise SpreeDelhivery::UnresolvedMeasurementError, 'Variant not found in current store' unless variant
+
+              calculator.calculate([{ variant: variant, quantity: (params[:quantity] || 1).to_i.clamp(1, 100) }])
+            elsif params[:parcels].is_a?(Array) && params[:parcels].any?
+              manual_variant_struct = Struct.new(:sku, :weight, :weight_unit, :depth, :width, :height, :dimensions_unit, :metadata, keyword_init: true)
+              items = params[:parcels].each_with_index.map do |p, idx|
+                {
+                  variant: manual_variant_struct.new(
+                    sku: "MANUAL-P#{idx + 1}",
+                    weight: p[:weight],
+                    weight_unit: p[:weight_unit].presence || 'g',
+                    depth: p[:length],
+                    width: p[:breadth] || p[:width],
+                    height: p[:height],
+                    dimensions_unit: p[:dimensions_unit].presence || 'cm',
+                    metadata: { 'shipping_measurement_basis' => 'packed_parcel' }
+                  ),
+                  quantity: (p[:quantity] || 1).to_i.clamp(1, 100)
+                }
+              end
+              calculator.calculate(items)
+            else
+              calculator.calculate(
+                manual_parcel: {
+                  weight: params[:weight],
+                  weight_unit: params[:weight_unit] || 'g',
+                  length: params[:length],
+                  breadth: params[:breadth] || params[:width],
+                  height: params[:height],
+                  dimensions_unit: params[:dimensions_unit] || 'cm',
+                  packaging_type: params[:packaging_type] || 'Box',
+                  quantity: (params[:quantity] || 1).to_i.clamp(1, 100)
+                }
+              )
+            end
+          end
+
+          def classify_variant_readiness(variant, has_protective:)
+            has_w = positive?(variant.weight)
+            has_d = positive?(variant.height) && positive?(variant.width) && positive?(variant.depth)
+            return 'unresolved' unless has_w && has_d
+
+            meta = variant.metadata.is_a?(Hash) ? variant.metadata : {}
+            return 'fully_packed_parcel' if meta['shipping_measurement_basis'] == 'packed_parcel' || meta['delhivery_parcel_override'].is_a?(Hash)
+
+            carton = variant.try(:carton_package_type)
+            if carton && positive?(carton.length) && positive?(carton.width) && positive?(carton.height)
+              return 'verified_carton_profile'
             end
 
-            assigned = delhivery_profile.present? || delhivery_methods.any?
+            return 'estimated_packaging' if has_protective || carton.present?
+
+            'bare_product'
+          end
+
+          def serialize_packaging_variant(variant, readiness_status)
+            meta = variant.metadata.is_a?(Hash) ? variant.metadata : {}
+            {
+              id: variant.id,
+              prefixed_id: variant.respond_to?(:prefixed_id) ? variant.prefixed_id : variant.id.to_s,
+              product_id: variant.product_id,
+              product_name: variant.product&.name,
+              sku: variant.sku,
+              options_text: format_options(variant),
+              weight: variant.weight&.to_f,
+              weight_unit: variant.weight_unit.presence || 'g',
+              height: variant.height&.to_f,
+              width: variant.width&.to_f,
+              depth: variant.depth&.to_f,
+              dimensions_unit: variant.dimensions_unit.presence || 'cm',
+              carton_package_type_id: variant.try(:carton_package_type_id),
+              shipping_measurement_basis: meta['shipping_measurement_basis'].presence || 'bare_product_measurements',
+              readiness_status: readiness_status
+            }
+          end
+
+          def format_options(variant)
+            variant.option_values.map do |ov|
+              ot_label = ov.option_type&.respond_to?(:label) ? ov.option_type.label : ov.option_type&.name
+              ov_label = ov.respond_to?(:label) ? ov.label : ov.name
+              "#{ot_label || ov.option_type&.name}: #{ov_label || ov.name}"
+            end.join(', ')
+          end
+
+          def decimal_or_nil(val)
+            return nil if val.nil? || val.to_s.strip.empty?
+
+            BigDecimal(val.to_s)
+          rescue ArgumentError
+            nil
+          end
+
+          def positive?(val)
+            val.present? && BigDecimal(val.to_s).positive?
+          rescue ArgumentError
+            false
+          end
+
+          def check_delhivery_profiles_status
+            delhivery_profile = Spree::DeliveryProfiles::Shipping.where(store: current_store).find_by('LOWER(name) = ?', 'delhivery') ||
+                                Spree::DeliveryProfile.where(store_id: current_store.id).find_by('LOWER(name) = ?', 'delhivery')
+
+            delhivery_methods = Spree::DeliveryMethod.where(store_id: current_store.id).select do |m|
+              m.rate_provider == 'SpreeDelhivery::DeliveryRateProvider' ||
+                m.fulfillment_provider == 'SpreeDelhivery::FulfillmentProvider' ||
+                m.code.to_s.start_with?('DELHIVERY_')
+            end
+
+            surface_ok = delhivery_methods.any? { |m| m.code == 'DELHIVERY_SURFACE' || m.name.to_s =~ /surface/i }
+            express_ok = delhivery_methods.any? { |m| m.code == 'DELHIVERY_EXPRESS' || m.name.to_s =~ /express/i }
+            cod_ok = Spree::PaymentMethod::DelhiveryCod.where(store_id: current_store.id).exists?
+
+            assigned = delhivery_profile.present? && delhivery_methods.any?
             profile_name = delhivery_profile&.name || delhivery_methods.first&.delivery_profile&.name || 'Delhivery'
             method_names = (delhivery_methods.map(&:name) + (delhivery_profile ? delhivery_profile.delivery_methods.pluck(:name) : [])).uniq
 
@@ -176,7 +552,10 @@ module Spree
               assigned: assigned,
               profile_name: profile_name,
               methods: method_names,
-              is_default: delhivery_profile&.default? || false
+              is_default: delhivery_profile&.default? || false,
+              surface_configured: surface_ok,
+              express_configured: express_ok,
+              cod_configured: cod_ok
             }
           end
         end

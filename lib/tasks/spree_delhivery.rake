@@ -3,8 +3,15 @@
 namespace :spree_delhivery do
   desc 'Verify live Delhivery Surface/Express Pre-paid and COD quotes (read-only, no shipment booking)'
   task verify_live_quote: :environment do
-    integration = SpreeDelhivery::Integration.active.first
-    abort 'No active SpreeDelhivery::Integration found.' if integration.nil?
+    store = if ENV['TARGET_STORE_ID'].present?
+              Spree::Store.find_by_param!(ENV['TARGET_STORE_ID'])
+            elsif ENV['STORE_CODE'].present?
+              Spree::Store.find_by!(code: ENV['STORE_CODE'])
+            else
+              Spree::Store.default || raise('No Spree::Store found. Set STORE_CODE or TARGET_STORE_ID.')
+            end
+    integration = SpreeDelhivery::Integration.active.find_by(store: store)
+    abort "No active SpreeDelhivery::Integration found for store '#{store.code}'." if integration.nil?
 
     verifier = SpreeDelhivery::LiveQuoteVerifier.new(integration: integration)
     result = verifier.verify(

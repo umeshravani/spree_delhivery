@@ -97,7 +97,8 @@ module SpreeDelhivery
             quote: quote,
             parcel_result: parcel_result,
             origin_pin: origin_zip,
-            destination_pin: destination_zip
+            destination_pin: destination_zip,
+            quote_ttl_seconds: active_integration.preferred_quote_ttl_seconds
           )
         end
       end
@@ -120,7 +121,8 @@ module SpreeDelhivery
             quote: quote,
             parcel_result: parcel_result,
             origin_pin: origin_zip,
-            destination_pin: destination_zip
+            destination_pin: destination_zip,
+            quote_ttl_seconds: active_integration.preferred_quote_ttl_seconds
           )
         end
       end
@@ -246,7 +248,9 @@ module SpreeDelhivery
       values.empty? ? nil : values.sum
     end
 
-    def build_estimate(service_level:, name:, cost:, currency:, quote:, parcel_result:, origin_pin:, destination_pin:)
+    def build_estimate(service_level:, name:, cost:, currency:, quote:, parcel_result:, origin_pin:, destination_pin:, quote_ttl_seconds: 900)
+      ttl = (quote_ttl_seconds.presence || 900).to_i
+      ttl = 900 if ttl <= 0
       Spree::DeliveryRateProvider::Estimate.new(
         carrier: 'Delhivery',
         service_level: service_level,
@@ -265,7 +269,7 @@ module SpreeDelhivery
           'readiness_status' => parcel_result.readiness_status,
           'quote_fingerprint' => quote.request_fingerprint,
           'quote_timestamp' => quote.quote_timestamp,
-          'quote_expires_at' => ((Time.iso8601(quote.quote_timestamp.to_s) rescue Time.current) + 900.seconds).iso8601,
+          'quote_expires_at' => ((Time.iso8601(quote.quote_timestamp.to_s) rescue Time.current) + ttl.seconds).iso8601,
           'estimated_transit_days' => quote.estimated_transit_days,
           'carrier_cod_fee' => quote.cod_fee&.to_s('F'),
           'estimated_carrier_cost' => quote.total_amount&.to_s('F'),

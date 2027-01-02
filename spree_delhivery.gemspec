@@ -3,7 +3,7 @@
 Gem::Specification.new do |s|
   s.platform    = Gem::Platform::RUBY
   s.name        = 'spree_delhivery'
-  s.version     = '6.3.1'
+  s.version     = '6.4.0'
   s.authors     = ['Umesh Ravani']
   s.email       = 'umeshravani98@gmail.com'
   s.summary     = 'Delhivery Fulfillment and Shipping Provider for Spree Commerce'

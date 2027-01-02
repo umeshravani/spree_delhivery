@@ -65,8 +65,44 @@ module SpreeDelhivery
                 cod.active = true
                 cod.storefront_visible = true
                 cod.save!
-              elsif !cod.active? || !cod.storefront_visible?
-                cod.update_columns(active: true, storefront_visible: true)
+              end
+            end
+          end
+
+          if defined?(Spree) && Spree.respond_to?(:hooks)
+            Spree.hooks.register('carts.complete.validate') do |ctx|
+              cart = ctx.respond_to?(:cart) ? ctx.cart : ctx[:cart]
+              next unless cart.respond_to?(:fulfillments)
+
+              cart.fulfillments.each do |fulfillment|
+                rate = fulfillment.respond_to?(:selected_delivery_rate) ? fulfillment.selected_delivery_rate : nil
+                next unless rate&.carrier.to_s.casecmp('Delhivery').zero?
+
+                meta = rate.respond_to?(:metadata) && rate.metadata.is_a?(Hash) ? rate.metadata : {}
+                dest_pin = cart.ship_address&.postal_code.presence || cart.ship_address&.zipcode.presence
+                cod_selected = cart.respond_to?(:payments) && cart.payments.any? do |p|
+                  !%w[invalid failed void].include?(p.state.to_s) &&
+                    p.payment_method&.type == 'Spree::PaymentMethod::DelhiveryCod'
+                end
+                payment_type = cod_selected ? 'COD' : 'Pre-paid'
+
+                parcel_result = nil
+                if meta['allocation_fingerprint'].present? && fulfillment.respond_to?(:to_package)
+                  integ = SpreeDelhivery::Integration.active.find_by(store: cart.store)
+                  if integ
+                    parcel_result = SpreeDelhivery::Packaging::ParcelCalculator.new(integ.packaging_config).calculate(fulfillment.to_package) rescue nil
+                  end
+                end
+
+                if SpreeDelhivery::DeliveryRateProvider.quote_stale?(
+                  meta,
+                  parcel_result: parcel_result,
+                  destination_pin: dest_pin,
+                  payment_type: payment_type
+                )
+                  ctx.reject!('Your Delhivery shipping quote has expired or order details changed. Please refresh delivery rates before placing your order.')
+                  break
+                end
               end
             end
           end

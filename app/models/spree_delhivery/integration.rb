@@ -48,10 +48,14 @@ module SpreeDelhivery
     preference :fetch_transit_time, :boolean, default: true
     preference :require_packed_for_bare_products, :boolean, default: false
     preference :consistent_integer_dimensions, :boolean, default: true
-    preference :enable_multi_parcel_manifestation, :boolean, default: true
+    preference :enable_multi_parcel_manifestation, :boolean, default: false
     preference :quote_ttl_seconds, :integer, default: 900
 
+    before_validation :preserve_masked_api_token
+
     validates :preferred_api_token, :preferred_client_name, presence: true, if: :active?
+    validates :preferred_quote_ttl_seconds, numericality: { greater_than: 0, only_integer: true }, allow_nil: true
+    validates :preferred_volumetric_divisor, numericality: { greater_than: 0 }, allow_nil: true
     validates :preferred_cod_pricing_mode, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::MODES }, allow_blank: true
     validates :preferred_cod_calculation_rule, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::RULES }, allow_blank: true
     validates :preferred_cod_percentage_base, inclusion: { in: SpreeDelhivery::CodPricing::Calculator::BASES }, allow_blank: true
@@ -61,7 +65,7 @@ module SpreeDelhivery
               :preferred_cod_tax_rate_percent, :preferred_cod_min_order_amount, :preferred_cod_max_collectible_amount,
               numericality: { greater_than_or_equal_to: 0 }, allow_nil: true
 
-    after_save :ensure_delivery_profile_and_methods!, if: -> { active? }
+    after_save :ensure_delivery_profile_on_first_activation!, if: -> { active? && saved_change_to_active? }
 
     def self.integration_group
       'shipping'
@@ -205,82 +209,122 @@ module SpreeDelhivery
       false
     end
 
+    def delhivery_profile_provisioned?
+      return false unless store
+
+      profile = Spree::DeliveryProfiles::Shipping.where(store: store).find_by('LOWER(name) = ?', 'delhivery')
+      return false unless profile
+
+      Spree::DeliveryMethod.where(store: store, delivery_profile_id: profile.id)
+                           .where(rate_provider: 'SpreeDelhivery::DeliveryRateProvider')
+                           .exists?
+    end
+
+    def ensure_delivery_profile_on_first_activation!
+      return if delhivery_profile_provisioned?
+
+      ensure_delivery_profile_and_methods!
+    end
+
     def ensure_delivery_profile_and_methods!
       return unless store
 
-      # Find or create single 'Delhivery' profile
-      profile = Spree::DeliveryProfiles::Shipping.find_or_create_by!(name: 'Delhivery', store: store) do |p|
-        p.default = true
+      profile = Spree::DeliveryProfiles::Shipping.where(store: store).find_by('LOWER(name) = ?', 'delhivery')
+      newly_created_profile = profile.nil?
+      if profile.nil?
+        has_default = Spree::DeliveryProfiles::Shipping.exists?(store: store, default: true)
+        profile = Spree::DeliveryProfiles::Shipping.create!(
+          name: 'Delhivery',
+          store: store,
+          default: !has_default
+        )
       end
-      profile.update!(default: true) unless profile.default?
 
       origin_group = profile.delivery_origin_groups.first_or_create!
 
-      # 1. Delhivery Surface Method
+      # 1. Delhivery Surface Method (idempotent: never overwrite merchant-edited settings)
       surface = Spree::DeliveryMethod.find_or_initialize_by(code: 'DELHIVERY_SURFACE', store: store)
-      surface.name = 'Delhivery Surface' if surface.name.blank?
-      surface.admin_name = 'Delhivery Surface' if surface.admin_name.blank?
-      surface.delivery_profile = profile
-      surface.delivery_origin_group = origin_group
-      surface.rate_provider = 'SpreeDelhivery::DeliveryRateProvider'
-      surface.fulfillment_provider = 'SpreeDelhivery::FulfillmentProvider'
-      surface.available_to_sellers = true
-      surface.storefront_visible = true
+      if surface.new_record?
+        surface.name = 'Delhivery Surface'
+        surface.admin_name = 'Delhivery Surface'
+        surface.delivery_profile = profile
+        surface.delivery_origin_group = origin_group
+        surface.rate_provider = 'SpreeDelhivery::DeliveryRateProvider'
+        surface.fulfillment_provider = 'SpreeDelhivery::FulfillmentProvider'
+        surface.available_to_sellers = true
+        surface.storefront_visible = true
+      else
+        surface.delivery_profile ||= profile
+        surface.delivery_origin_group ||= origin_group
+        surface.rate_provider = 'SpreeDelhivery::DeliveryRateProvider' if surface.rate_provider.blank?
+        surface.fulfillment_provider = 'SpreeDelhivery::FulfillmentProvider' if surface.fulfillment_provider.blank?
+      end
       surface.save!
 
-      if surface.respond_to?(:services)
-        surface_svc = surface.services.find_or_initialize_by(carrier: 'Delhivery', service: 'Surface')
-        surface_svc.label = 'Delhivery Surface'
-        surface_svc.position = 1
-        surface_svc.save!
+      if surface.respond_to?(:services) && !surface.services.exists?(carrier: 'Delhivery', service: 'Surface')
+        surface.services.create!(carrier: 'Delhivery', service: 'Surface', label: 'Delhivery Surface', position: 1)
       end
 
-      # 2. Delhivery Express Method
+      # 2. Delhivery Express Method (idempotent: never overwrite merchant-edited settings)
       express = Spree::DeliveryMethod.find_or_initialize_by(code: 'DELHIVERY_EXPRESS', store: store)
-      express.name = 'Delhivery Express' if express.name.blank?
-      express.admin_name = 'Delhivery Express' if express.admin_name.blank?
-      express.delivery_profile = profile
-      express.delivery_origin_group = origin_group
-      express.rate_provider = 'SpreeDelhivery::DeliveryRateProvider'
-      express.fulfillment_provider = 'SpreeDelhivery::FulfillmentProvider'
-      express.available_to_sellers = true
-      express.storefront_visible = true
+      if express.new_record?
+        express.name = 'Delhivery Express'
+        express.admin_name = 'Delhivery Express'
+        express.delivery_profile = profile
+        express.delivery_origin_group = origin_group
+        express.rate_provider = 'SpreeDelhivery::DeliveryRateProvider'
+        express.fulfillment_provider = 'SpreeDelhivery::FulfillmentProvider'
+        express.available_to_sellers = true
+        express.storefront_visible = true
+      else
+        express.delivery_profile ||= profile
+        express.delivery_origin_group ||= origin_group
+        express.rate_provider = 'SpreeDelhivery::DeliveryRateProvider' if express.rate_provider.blank?
+        express.fulfillment_provider = 'SpreeDelhivery::FulfillmentProvider' if express.fulfillment_provider.blank?
+      end
       express.save!
 
-      if express.respond_to?(:services)
-        express_svc = express.services.find_or_initialize_by(carrier: 'Delhivery', service: 'Express')
-        express_svc.label = 'Delhivery Express (Air)'
-        express_svc.position = 1
-        express_svc.save!
+      if express.respond_to?(:services) && !express.services.exists?(carrier: 'Delhivery', service: 'Express')
+        express.services.create!(carrier: 'Delhivery', service: 'Express', label: 'Delhivery Express (Air)', position: 1)
       end
 
-      # 3. Ensure Delhivery COD Payment Method (clean name 'Cash on Delivery')
+      # 3. Ensure Delhivery COD Payment Method ONLY when missing (never reactivate merchant-disabled COD)
       cod = Spree::PaymentMethod::DelhiveryCod.find_or_initialize_by(type: 'Spree::PaymentMethod::DelhiveryCod', store: store)
-      cod.name = 'Cash on Delivery'
-      cod.active = true
-      cod.storefront_visible = true
-      cod.save!
+      if cod.new_record?
+        cod.name = 'Cash on Delivery'
+        cod.active = true
+        cod.storefront_visible = true
+        cod.save!
+      end
 
-      # 4. Do NOT overwrite blank stock locations with a hardcoded Delhi PIN; log diagnostics instead.
+      # 4. Log missing origin PIN diagnostics without overwriting stock locations
       missing_pin_locations = Spree::StockLocation.where(zipcode: [nil, '']).pluck(:id, :name)
       if missing_pin_locations.any?
         Rails.logger.warn("[SpreeDelhivery] StockLocations missing origin PIN: #{missing_pin_locations.inspect}")
       end
 
-      # 5. Ensure store default delivery profile & reassign products on empty shipping profiles
-      profile.update!(default: true) unless profile.default?
-      empty_profile_ids = Spree::DeliveryProfiles::Shipping.where(store: store).select { |p| p.delivery_methods.empty? }.map(&:id)
-      if empty_profile_ids.any?
-        Spree::Product.where(store: store, delivery_profile_id: empty_profile_ids).update_all(delivery_profile_id: profile.id)
+      # 5. Only assign unassigned products (delivery_profile_id: nil) on initial profile creation
+      if newly_created_profile
+        Spree::Product.where(store_id: store.id, delivery_profile_id: nil).update_all(delivery_profile_id: profile.id)
       end
-      Spree::Product.where(store: store, delivery_profile_id: nil).update_all(delivery_profile_id: profile.id)
 
-      # Remove obsolete separate profiles if they exist
-      Spree::DeliveryProfiles::Shipping.where(store: store, name: ['Delhivery Express', 'Delhivery Surface']).where.not(id: profile.id).destroy_all
       profile
     rescue StandardError => e
       Rails.logger.warn("[SpreeDelhivery] Error ensuring delivery profile/methods: #{e.message}")
       raise e
+    end
+
+    def preserve_masked_api_token
+      return if new_record?
+
+      current = preferred_api_token.to_s.strip
+      if current.blank? || current.match?(/\A[•*]+\z/) || current == '[FILTERED]'
+        previous = if respond_to?(:secret_preferences_in_database)
+                     secret_preferences_in_database&.dig('api_token')
+                   end
+        previous ||= preferred_api_token_in_database if respond_to?(:preferred_api_token_in_database)
+        self.preferred_api_token = previous if previous.present?
+      end
     end
 
     def webhook_url
