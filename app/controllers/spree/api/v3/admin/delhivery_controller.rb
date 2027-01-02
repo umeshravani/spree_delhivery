@@ -407,7 +407,7 @@ module Spree
               test_mode: integ&.preferred_test_mode? || false,
               rate_failure_policy: integ&.preferred_rate_failure_policy || 'fail_closed',
               missing_measurement_policy: integ&.preferred_missing_measurement_policy || 'strict',
-              recent_quote_errors: integ&.metadata&.dig('recent_quote_errors') || []
+              recent_quote_errors: integ&.respond_to?(:metadata) ? (integ.metadata&.dig('recent_quote_errors') || []) : []
             }
           end
 

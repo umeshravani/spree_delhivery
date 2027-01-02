@@ -319,8 +319,8 @@ module SpreeDelhivery
 
       current = preferred_api_token.to_s.strip
       if current.blank? || current.match?(/\A(?:[•*]+.*|\[FILTERED\])\z/)
-        previous = if respond_to?(:secret_preferences_in_database)
-                     secret_preferences_in_database&.dig('api_token')
+        previous = if respond_to?(:attribute_in_database)
+                     attribute_in_database(:secret_preferences)&.dig('api_token')
                    end
         previous ||= preferred_api_token_in_database if respond_to?(:preferred_api_token_in_database)
         self.preferred_api_token = previous if previous.present?
