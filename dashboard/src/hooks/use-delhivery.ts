@@ -285,6 +285,30 @@ export function useDelhiveryRatePreview() {
   })
 }
 
+export function useDelhiveryCodSimulate() {
+  return useMutation({
+    mutationFn: (payload: { order_total_before_cod: string; item_total?: string; overrides?: Record<string, unknown> }) =>
+      adminClient.request<{
+        simulation: {
+          mode: string
+          policy_version: string
+          quote_source: string
+          capability_status: string
+          formula_summary: string
+          base_amount: string
+          estimated_carrier_cod_fee: string
+          handling_fee: string
+          tax_amount: string
+          customer_cod_fee: string
+          collectible_amount: string
+          eligible: boolean
+          ineligible_reason?: string
+        }
+        amount_aware_verified: boolean
+      }>('POST', '/delhivery/cod_simulate', { body: payload }),
+  })
+}
+
 export function useAssignDelhiveryPackaging() {
   const queryClient = useQueryClient()
   const buildKey = useResourceKeyBuilder()
@@ -445,6 +469,8 @@ export interface DelhiveryGroupedCoverageResponse {
   }
   groups: Array<{
     group_key: string
+    primary_option_name?: string
+    secondary_option_name?: string
     primary_label: string
     secondary_label: string
     variant_count: number
@@ -454,6 +480,8 @@ export interface DelhiveryGroupedCoverageResponse {
     overridden_count: number
     conflict_count: number
     anomaly_count?: number
+    mixed_group?: boolean
+    distinct_signatures_count?: number
     specification_codes: string[]
     sample_variant_ids: number[]
     sample_skus: string[]
@@ -695,6 +723,65 @@ export function useDelhiveryVariantsCoverage(params: {
       adminClient.request<DelhiveryVariantsCoverageResponse>('GET', '/delhivery/packaging/coverage_variants', {
         params,
       }),
+  })
+}
+
+export interface DelhiveryProductShippingResponse {
+  product: {
+    id: number
+    prefixed_id: string
+    name: string
+    product_type_id: number | null
+    product_type_name: string | null
+  }
+  product_defaults: {
+    cod_eligibility: 'inherit' | 'allow' | 'disallow'
+    surface_enabled: boolean
+    express_enabled: boolean
+  }
+  store_cod_strategy: {
+    mode: string
+    cod_surcharge: number
+    surface_enabled: boolean
+    express_enabled: boolean
+  }
+  specifications: Array<{ id: number; code: string; name: string; version: number; packaging_type: string }>
+  variants: Array<
+    DelhiveryVariantsCoverageResponse['variants'][number] & {
+      cod_eligibility: 'inherit' | 'allow' | 'disallow'
+      surface_enabled: boolean | null
+      express_enabled: boolean | null
+    }
+  >
+}
+
+export function useDelhiveryProductShipping(productId?: string) {
+  const buildKey = useResourceKeyBuilder()
+  return useQuery({
+    queryKey: [...buildKey('delhivery', 'product-shipping'), productId ?? ''],
+    enabled: Boolean(productId),
+    queryFn: () => adminClient.request<DelhiveryProductShippingResponse>('GET', `/delhivery/products/${productId}/shipping`),
+  })
+}
+
+export function useUpdateDelhiveryProductShipping(productId?: string) {
+  const queryClient = useQueryClient()
+  const buildKey = useResourceKeyBuilder()
+  return useMutation({
+    mutationFn: (payload: {
+      product_defaults?: { cod_eligibility: string; surface_enabled: boolean; express_enabled: boolean }
+      variants?: Array<{
+        id: number
+        shipping_specification_id?: number | null
+        locked?: boolean
+        cod_eligibility?: string
+      }>
+    }) => adminClient.request<DelhiveryProductShippingResponse>('PATCH', `/delhivery/products/${productId}/shipping`, { body: payload }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [...buildKey('delhivery', 'product-shipping'), productId ?? ''] })
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'grouped-coverage') })
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'variants-coverage') })
+    },
   })
 }
 

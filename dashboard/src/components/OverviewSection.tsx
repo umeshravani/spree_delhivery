@@ -143,7 +143,7 @@ export function OverviewSection({
           </CardHeader>
           <CardContent className="flex flex-col gap-1 text-xs text-muted-foreground">
             {codMode === 'fixed' && (
-              <div>Fixed surcharge: ₹{String(preferences.cod_surcharge_amount ?? 0)}</div>
+              <div>Fixed surcharge: ₹{String(preferences.cod_surcharge ?? 0)}</div>
             )}
             <div>Rate failure policy: {diagnostics?.rate_failure_policy || 'fail_closed'}</div>
             <div className="pt-1">

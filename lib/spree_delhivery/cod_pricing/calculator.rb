@@ -2,6 +2,7 @@
 
 require 'bigdecimal'
 require 'bigdecimal/util'
+require_relative 'carrier_capability'
 
 module SpreeDelhivery
   module CodPricing
@@ -16,10 +17,19 @@ module SpreeDelhivery
       BASES = %w[order_total_before_cod collectible_including_cod item_total].freeze
       FALLBACK_MODES = %w[contract_rate fixed reject].freeze
 
+      ROUNDING_POLICIES = {
+        'half_up' => BigDecimal::ROUND_HALF_UP,
+        'ceil' => BigDecimal::ROUND_CEILING,
+        'floor' => BigDecimal::ROUND_FLOOR,
+        'half_even' => BigDecimal::ROUND_HALF_EVEN
+      }.freeze
+
       Result = Struct.new(
         :mode,
         :policy_version,
         :quote_source,
+        :capability_status,
+        :formula_summary,
         :base_amount,
         :estimated_carrier_cod_fee,
         :handling_fee,
@@ -46,11 +56,31 @@ module SpreeDelhivery
         mode = normalized_mode
         policy_version = (@config[:contract_version].presence || 'v1').to_s
 
+        unless effective_date_valid?
+          return Result.new(
+            mode: mode,
+            policy_version: policy_version,
+            quote_source: 'effective_window_check',
+            capability_status: 'unavailable_cod_pricing',
+            formula_summary: 'Contract outside effective date window',
+            base_amount: base_order,
+            estimated_carrier_cod_fee: BigDecimal('0'),
+            handling_fee: BigDecimal('0'),
+            tax_amount: BigDecimal('0'),
+            customer_cod_fee: BigDecimal('0'),
+            collectible_amount: base_order,
+            eligible: false,
+            ineligible_reason: 'COD contract is outside its configured effective date window'
+          )
+        end
+
         unless eligible_for_amount?(base_order)
           return Result.new(
             mode: mode,
             policy_version: policy_version,
             quote_source: 'eligibility_check',
+            capability_status: 'unavailable_cod_pricing',
+            formula_summary: eligibility_error(base_order),
             base_amount: base_order,
             estimated_carrier_cod_fee: BigDecimal('0'),
             handling_fee: BigDecimal('0'),
@@ -212,29 +242,57 @@ module SpreeDelhivery
       end
 
       def build_taxed_result(mode:, policy_version:, quote_source:, base_order:, carrier_fee:, handling_fee:)
-        pre_tax_fee = (carrier_fee + handling_fee).round(2)
+        rmode = rounding_mode
+        pre_tax_fee = (carrier_fee + handling_fee).round(2, rmode)
         tax_inclusive = @config[:tax_inclusive] != false
         tax_rate = [to_bd(@config[:tax_rate_percent]), BigDecimal('0')].max
 
         tax_amount = if !tax_inclusive && tax_rate > 0 && pre_tax_fee > 0
-                       (pre_tax_fee * tax_rate / BigDecimal('100')).round(2)
+                       (pre_tax_fee * tax_rate / BigDecimal('100')).round(2, rmode)
                      else
                        BigDecimal('0')
                      end
 
-        customer_fee = (pre_tax_fee + tax_amount).round(2)
+        customer_fee = (pre_tax_fee + tax_amount).round(2, rmode)
+        cap = SpreeDelhivery::CodPricing::CarrierCapability.classify(
+          mode: mode,
+          amount_aware_verified: quote_source.to_s == 'verified_carrier_quote',
+          quote_source: quote_source,
+          eligible: true
+        )
+        formula = "#{quote_source} (carrier=#{carrier_fee.to_s('F')}, handling=#{handling_fee.to_s('F')}, tax=#{tax_amount.to_s('F')}, inclusive=#{tax_inclusive})"
+
         Result.new(
           mode: mode,
           policy_version: policy_version,
           quote_source: quote_source,
-          base_amount: base_order.round(2),
-          estimated_carrier_cod_fee: carrier_fee.round(2),
-          handling_fee: handling_fee.round(2),
+          capability_status: cap,
+          formula_summary: formula,
+          base_amount: base_order.round(2, rmode),
+          estimated_carrier_cod_fee: carrier_fee.round(2, rmode),
+          handling_fee: handling_fee.round(2, rmode),
           tax_amount: tax_amount,
           customer_cod_fee: customer_fee,
-          collectible_amount: (base_order + customer_fee).round(2),
+          collectible_amount: (base_order + customer_fee).round(2, rmode),
           eligible: true
         )
+      end
+
+      def rounding_mode
+        ROUNDING_POLICIES[@config[:rounding_policy].to_s] || BigDecimal::ROUND_HALF_UP
+      end
+
+      def effective_date_valid?
+        now = @config[:now] || Time.current
+        if @config[:effective_from].present?
+          from_t = Time.parse(@config[:effective_from].to_s) rescue nil
+          return false if from_t && now < from_t
+        end
+        if @config[:effective_to].present?
+          to_t = Time.parse(@config[:effective_to].to_s) rescue nil
+          return false if to_t && now > to_t
+        end
+        true
       end
 
       def eligible_for_amount?(base_order)

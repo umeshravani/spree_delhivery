@@ -40,6 +40,134 @@ module Spree
             render json: result
           end
 
+          # GET/POST /api/v3/store/delhivery/estimate
+          def estimate
+            raw_pin = (params[:destination_pin].presence || params[:pincode]).to_s.strip
+            clean_pin = raw_pin.gsub(/\D/, '').slice(0, 6)
+            return render json: { error: 'Please enter a valid 6-digit PIN code.' }, status: :unprocessable_entity unless clean_pin.length == 6
+
+            integ = SpreeDelhivery::Integration.active.find_by(store: current_store)
+            return render json: { serviceable: false, error: 'Shipping estimator unavailable.' }, status: :service_unavailable unless integ
+
+            variant = resolve_store_variant(params[:variant_id], params[:sku])
+            return render json: { error: 'Variant not found in current store.' }, status: :not_found unless variant
+
+            qty = (params[:quantity].presence || 1).to_i.clamp(1, 100)
+            stock_loc = current_store.default_stock_location || current_store.stock_locations.first
+            origin_pin = stock_loc&.zipcode.presence || stock_loc&.try(:postal_code).presence
+            return render json: { serviceable: false, error: 'Origin warehouse PIN is not configured.' }, status: :unprocessable_entity if origin_pin.blank?
+
+            parcel_result = SpreeDelhivery::Packaging::ParcelCalculator.new(integ.packaging_config).calculate([OpenStruct.new(variant: variant, quantity: qty)])
+
+            p_meta = variant.product&.metadata.is_a?(Hash) ? variant.product.metadata : {}
+            v_meta = variant.metadata.is_a?(Hash) ? variant.metadata : {}
+            p_ship = (p_meta['delhivery_shipping_defaults'] || {}).stringify_keys
+            v_ship = (v_meta['delhivery_shipping_defaults'] || {}).stringify_keys
+
+            surface_allowed = (integ.preferred_enable_surface != false) && (p_ship['surface_enabled'] != false) && (v_ship['surface_enabled'] != false)
+            express_allowed = (integ.preferred_enable_express != false) && (p_ship['express_enabled'] != false) && (v_ship['express_enabled'] != false)
+            cod_policy = v_ship['cod_eligibility'].presence || 'inherit'
+            cod_policy = p_ship['cod_eligibility'].presence || 'inherit' if cod_policy == 'inherit'
+            cod_item_allowed = cod_policy != 'disallow'
+
+            spec_ver = parcel_result.primary_parcel&.shipping_specification_version || 0
+            cache_key = "spree_delhivery:store_est:#{current_store.id}:#{variant.id}:#{qty}:#{origin_pin}:#{clean_pin}:#{spec_ver}"
+            cached = Rails.cache.read(cache_key)
+            if cached
+              return render json: cached
+            end
+
+            origin_svc = integ.client.serviceability_details(pin: origin_pin)
+            dest_svc = integ.client.serviceability_details(pin: clean_pin)
+            unless origin_svc[:serviceable] && origin_svc[:pickup_available] && dest_svc[:serviceable]
+              payload = {
+                destination_pin: clean_pin,
+                serviceable: false,
+                cod_eligible: false,
+                services: {},
+                message: 'Delivery is not currently serviceable for this PIN code.'
+              }
+              return render json: payload
+            end
+
+            services = {}
+            [%w[S surface], %w[E express]].each do |mode_code, key|
+              allowed = key == 'surface' ? surface_allowed : express_allowed
+              next unless allowed
+
+              quotes = parcel_result.parcels.map do |parcel|
+                integ.client.calculate_rate_quote(
+                  origin_pin: origin_pin,
+                  destination_pin: clean_pin,
+                  weight_in_grams: parcel.chargeable_weight_grams,
+                  mode: mode_code,
+                  payment_type: 'Pre-paid',
+                  length_cm: parcel.length_cm.ceil,
+                  breadth_cm: parcel.breadth_cm.ceil,
+                  height_cm: parcel.height_cm.ceil,
+                  packaging_type: parcel.packaging_type,
+                  actual_weight_grams: parcel.actual_weight_grams,
+                  volumetric_weight_grams: parcel.volumetric_weight_grams
+                )
+              end
+
+              if quotes.all? { |q| q&.available? && q.total_amount&.positive? }
+                tat = integ.preferred_fetch_transit_time != false ? integ.client.expected_tat(origin_pin: origin_pin, destination_pin: clean_pin, mode: mode_code) : nil
+                services[key] = {
+                  available: true,
+                  cost: quotes.sum(&:total_amount).round(2).to_s('F'),
+                  currency: current_store.default_currency || 'INR',
+                  estimated_days: tat
+                }
+              else
+                services[key] = { available: false }
+              end
+            end
+
+            cod_eligible = cod_item_allowed && dest_svc[:cod_serviceable]
+            indicative_cod_fee = nil
+            cod_reason = nil
+            if cod_eligible
+              unit_price = variant.price_in(current_store.default_currency || 'INR')&.amount.to_d
+              base_amt = (unit_price * qty)
+              first_cost = services.values.find { |s| s[:available] }&.dig(:cost).to_d
+              if base_amt.positive?
+                cod_res = integ.cod_pricing_calculator.calculate(
+                  order_total_before_cod: base_amt + first_cost,
+                  item_total: base_amt,
+                  quote_provider: SpreeDelhivery::CodPricing::QuoteProvider.new(client: nil, amount_aware: false)
+                )
+                if cod_res.eligible
+                  indicative_cod_fee = cod_res.customer_cod_fee.round(2).to_s('F')
+                else
+                  cod_eligible = false
+                  cod_reason = cod_res.ineligible_reason
+                end
+              end
+            else
+              cod_reason = cod_item_allowed ? 'Cash on Delivery is not serviceable for this PIN code.' : 'Cash on Delivery is disabled for this item.'
+            end
+
+            payload = {
+              destination_pin: clean_pin,
+              serviceable: services.values.any? { |s| s[:available] },
+              variant_id: variant.id,
+              quantity: qty,
+              specification_version: spec_ver,
+              actual_weight_grams: parcel_result.total_actual_weight_grams.to_s('F'),
+              volumetric_weight_grams: parcel_result.total_volumetric_weight_grams.to_s('F'),
+              chargeable_weight_grams: parcel_result.total_chargeable_weight_grams,
+              services: services,
+              cod_eligible: cod_eligible,
+              indicative_cod_fee: indicative_cod_fee,
+              cod_ineligible_reason: cod_reason
+            }
+            Rails.cache.write(cache_key, payload, expires_in: 5.minutes)
+            render json: payload
+          rescue SpreeDelhivery::Error => e
+            render json: { serviceable: false, error: e.message }, status: :unprocessable_entity
+          end
+
           private
 
           def query_delhivery_serviceability(pincode)
@@ -330,6 +458,18 @@ module Spree
           rescue StandardError => e
             Rails.logger.debug("[Delhivery] Expected TAT query fallback: #{e.message}")
             calculate_zone_based_tat(source_pin, dest_pin)
+          end
+
+          def resolve_store_variant(variant_id, sku)
+            scope = Spree::Variant.joins(:product).where(spree_products: { store_id: current_store.id, deleted_at: nil }, deleted_at: nil)
+            if variant_id.present?
+              if scope.respond_to?(:find_by_prefix_id) && variant_id.to_s.start_with?('var_')
+                found = scope.find_by_prefix_id(variant_id.to_s)
+                return found if found
+              end
+              return scope.find_by(id: variant_id)
+            end
+            sku.present? ? scope.find_by(sku: sku.to_s) : nil
           end
 
           def calculate_zone_based_tat(origin_pin, dest_pin)

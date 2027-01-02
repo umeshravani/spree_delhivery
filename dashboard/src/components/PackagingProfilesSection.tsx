@@ -522,7 +522,9 @@ export function PackagingProfilesSection({
                 />
                 <Select value={specTypeFilter} onValueChange={(v) => { setSpecTypeFilter(v); setSpecPage(1) }}>
                   <SelectTrigger className="w-44">
-                    <SelectValue />
+                    <SelectValue>
+                      {specTypeFilter === 'all' ? 'All Packaging Types' : (KINKO_TYPE_LABELS[specTypeFilter] ?? specTypeFilter)}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Packaging Types</SelectItem>
@@ -534,7 +536,9 @@ export function PackagingProfilesSection({
                 </Select>
                 <Select value={specActiveFilter} onValueChange={(v) => { setSpecActiveFilter(v); setSpecPage(1) }}>
                   <SelectTrigger className="w-36">
-                    <SelectValue />
+                    <SelectValue>
+                      {specActiveFilter === 'all' ? 'All Statuses' : specActiveFilter === 'true' ? 'Active Only' : 'Inactive Only'}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Statuses</SelectItem>
@@ -547,8 +551,16 @@ export function PackagingProfilesSection({
                   setSpecSortBy(col)
                   setSpecSortDir(dir)
                 }}>
-                  <SelectTrigger className="w-44">
-                    <SelectValue />
+                  <SelectTrigger className="w-48">
+                    <SelectValue>
+                      {specSortBy === 'code'
+                        ? 'Sort: Code (A–Z)'
+                        : specSortBy === 'name'
+                          ? 'Sort: Name (A–Z)'
+                          : specSortBy === 'updated_at'
+                            ? 'Sort: Recently Updated'
+                            : 'Sort: Heaviest First'}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="code:asc">Sort: Code (A–Z)</SelectItem>
@@ -866,7 +878,17 @@ export function PackagingProfilesSection({
                 </Select>
                 <Select value={filter} onValueChange={(v) => { onFilterChange(v); setCovPage(1) }}>
                   <SelectTrigger>
-                    <SelectValue />
+                    <SelectValue>
+                      {filter === 'all'
+                        ? 'All Readiness States'
+                        : filter === 'ready'
+                          ? 'Rule Ready'
+                          : filter === 'overridden'
+                            ? 'Overridden'
+                            : filter === 'bare_only'
+                              ? 'Bare Measurements Only'
+                              : 'Missing Measurements'}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Readiness States</SelectItem>
@@ -899,7 +921,15 @@ export function PackagingProfilesSection({
 
                 <Select value={covSource} onValueChange={(v) => { setCovSource(v); setCovPage(1) }}>
                   <SelectTrigger className="w-44">
-                    <SelectValue />
+                    <SelectValue>
+                      {covSource === 'all'
+                        ? 'All Sources'
+                        : covSource === 'packaging_rule'
+                          ? 'Assignment Rule'
+                          : covSource === 'variant_override_spec'
+                            ? 'Variant Override'
+                            : 'Unassigned'}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Sources</SelectItem>
@@ -912,11 +942,13 @@ export function PackagingProfilesSection({
                 {coverageMode === 'grouped' && storeOptionTypes.length > 0 && (
                   <>
                     <Select value={covGroupOptPrimary} onValueChange={setCovGroupOptPrimary}>
-                      <SelectTrigger className="w-44">
-                        <SelectValue />
+                      <SelectTrigger className="w-48">
+                        <SelectValue>
+                          {covGroupOptPrimary === 'auto' ? 'Group 1: Automatic' : `Group 1: ${covGroupOptPrimary}`}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="auto">Group 1: Auto Option</SelectItem>
+                        <SelectItem value="auto">Group 1: Automatic</SelectItem>
                         {storeOptionTypes.map((ot) => (
                           <SelectItem key={ot.id} value={ot.presentation}>
                             Group 1: {ot.presentation}
@@ -925,11 +957,13 @@ export function PackagingProfilesSection({
                       </SelectContent>
                     </Select>
                     <Select value={covGroupOptSecondary} onValueChange={setCovGroupOptSecondary}>
-                      <SelectTrigger className="w-44">
-                        <SelectValue />
+                      <SelectTrigger className="w-48">
+                        <SelectValue>
+                          {covGroupOptSecondary === 'auto' ? 'Group 2: Automatic' : `Group 2: ${covGroupOptSecondary}`}
+                        </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="auto">Group 2: Auto Option</SelectItem>
+                        <SelectItem value="auto">Group 2: Automatic</SelectItem>
                         {storeOptionTypes.map((ot) => (
                           <SelectItem key={ot.id} value={ot.presentation}>
                             Group 2: {ot.presentation}
@@ -970,8 +1004,20 @@ export function PackagingProfilesSection({
                     <tbody className="divide-y">
                       {(groupedQuery.data?.groups ?? []).map((g) => (
                         <tr key={g.group_key}>
-                          <td className="p-2.5 font-medium">{g.primary_label}</td>
-                          <td className="p-2.5">{g.secondary_label}</td>
+                          <td className="p-2.5">
+                            <div className="font-medium">{g.primary_label}</div>
+                            {g.primary_option_name && (
+                              <div className="text-[11px] text-muted-foreground">{g.primary_option_name}</div>
+                            )}
+                          </td>
+                          <td className="p-2.5">
+                            <div>{g.secondary_label}</div>
+                            {g.mixed_group && (
+                              <Badge variant="destructive" className="mt-1">
+                                Mixed Options ({g.distinct_signatures_count} distinct)
+                              </Badge>
+                            )}
+                          </td>
                           <td className="p-2.5 font-mono">{g.variant_count}</td>
                           <td className="p-2.5 font-mono">
                             {g.ready_count + g.overridden_count} / {g.bare_only_count} / {g.missing_count}
@@ -981,11 +1027,16 @@ export function PackagingProfilesSection({
                             <Button
                               type="button"
                               size="sm"
-                              variant="outline"
+                              variant={g.mixed_group ? 'destructive' : 'outline'}
                               disabled={!batchSpecId || bulkActionMutation.isPending}
-                              onClick={() => handleBatchAction('assign_spec', g.sample_variant_ids)}
+                              onClick={() => {
+                                if (g.mixed_group && !window.confirm(`This group spans ${g.distinct_signatures_count} distinct option combinations (${g.variant_count} variants). Confirm assigning specification to all ${g.sample_variant_ids.length} listed variants?`)) {
+                                  return
+                                }
+                                handleBatchAction('assign_spec', g.sample_variant_ids)
+                              }}
                             >
-                              Assign Selected Spec
+                              {g.mixed_group ? 'Confirm & Assign' : 'Assign Selected Spec'}
                             </Button>
                           </td>
                         </tr>

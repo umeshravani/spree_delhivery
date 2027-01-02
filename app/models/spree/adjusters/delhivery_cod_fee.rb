@@ -54,6 +54,12 @@ module Spree
             return
           end
 
+          if item_disallows_cod?(order)
+            fee.destroy! if fee.persisted?
+            mark_uncaptured_cod_payments_ineligible!(cod_payments, 'Cash on Delivery is not eligible for one or more items in your cart')
+            return
+          end
+
           result = integration.cod_pricing_calculator.calculate(
             order_total_before_cod: collectible_before_cod,
             item_total: order.item_total.to_d,
@@ -112,6 +118,24 @@ module Spree
         )
         meta['delhivery_cod_ineligible'] = result.eligible ? nil : result.ineligible_reason
         order.update_column(:metadata, meta.compact) if order.persisted?
+      end
+
+      def item_disallows_cod?(order)
+        return false unless order.respond_to?(:line_items)
+
+        order.line_items.any? do |li|
+          v = li.variant
+          next false unless v
+
+          vm = v.metadata.is_a?(Hash) ? v.metadata : {}
+          pm = v.product&.metadata.is_a?(Hash) ? v.product.metadata : {}
+          v_ship = (vm['delhivery_shipping_defaults'] || {}).stringify_keys
+          p_ship = (pm['delhivery_shipping_defaults'] || {}).stringify_keys
+
+          v_elig = v_ship['cod_eligibility'].presence || 'inherit'
+          effective = v_elig == 'inherit' ? (p_ship['cod_eligibility'].presence || 'inherit') : v_elig
+          effective == 'disallow'
+        end
       end
 
       def mark_uncaptured_cod_payments_ineligible!(cod_payments, _reason)

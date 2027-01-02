@@ -363,11 +363,128 @@ module Spree
             render json: { error: e.message }, status: :unprocessable_entity
           end
 
+          def product_shipping
+            product = find_store_product(params[:product_id])
+            integ = SpreeDelhivery::Integration.find_by(store: current_store)
+            p_meta = product.metadata.is_a?(Hash) ? product.metadata : {}
+            defaults = (p_meta['delhivery_shipping_defaults'] || {}).stringify_keys
+
+            resolver = SpreeDelhivery::Packaging::SpecificationResolver.new(store: current_store)
+            data = resolver.variants_coverage(product_id: product.id, per_page: 200)
+            specs = SpreeDelhivery::ShippingSpecification.for_store(current_store).active.order(:code)
+
+            variant_meta_by_id = product.variants_including_master.where(deleted_at: nil).index_by(&:id)
+            variants_payload = data[:variants].map do |v|
+              vm = variant_meta_by_id[v[:id]]&.metadata
+              vm = vm.is_a?(Hash) ? vm : {}
+              v_ship = (vm['delhivery_shipping_defaults'] || {}).stringify_keys
+              v.merge(
+                cod_eligibility: v_ship['cod_eligibility'].presence || 'inherit',
+                surface_enabled: v_ship.key?('surface_enabled') ? v_ship['surface_enabled'] : nil,
+                express_enabled: v_ship.key?('express_enabled') ? v_ship['express_enabled'] : nil
+              )
+            end
+
+            render json: {
+              product: {
+                id: product.id,
+                prefixed_id: product.respond_to?(:prefixed_id) ? product.prefixed_id : product.id.to_s,
+                name: product.name,
+                product_type_id: product.product_type_id,
+                product_type_name: product.try(:product_type)&.name
+              },
+              product_defaults: {
+                cod_eligibility: defaults['cod_eligibility'].presence || 'inherit',
+                surface_enabled: defaults.key?('surface_enabled') ? !!defaults['surface_enabled'] : true,
+                express_enabled: defaults.key?('express_enabled') ? !!defaults['express_enabled'] : true
+              },
+              store_cod_strategy: {
+                mode: integ&.preferred_cod_pricing_mode || 'fixed',
+                cod_surcharge: integ&.preferred_cod_surcharge&.to_f || 0.0,
+                surface_enabled: integ ? (integ.preferred_enable_surface != false) : true,
+                express_enabled: integ ? (integ.preferred_enable_express != false) : true
+              },
+              specifications: specs.map { |s| { id: s.id, code: s.code, name: s.name, version: s.version, packaging_type: s.packaging_type } },
+              variants: variants_payload
+            }
+          end
+
+          def update_product_shipping
+            product = find_store_product(params[:product_id])
+
+            ActiveRecord::Base.transaction do
+              if params[:product_defaults].is_a?(ActionController::Parameters) || params[:product_defaults].is_a?(Hash)
+                pd = params[:product_defaults]
+                cod_elig = pd[:cod_eligibility].to_s
+                cod_elig = 'inherit' unless %w[inherit allow disallow].include?(cod_elig)
+
+                p_meta = product.metadata.is_a?(Hash) ? product.metadata.dup : {}
+                p_meta['delhivery_shipping_defaults'] = {
+                  'cod_eligibility' => cod_elig,
+                  'surface_enabled' => ActiveModel::Type::Boolean.new.cast(pd[:surface_enabled]),
+                  'express_enabled' => ActiveModel::Type::Boolean.new.cast(pd[:express_enabled])
+                }
+                product.update!(metadata: p_meta)
+              end
+
+              Array(params[:variants]).each do |v_raw|
+                variant = product.variants_including_master.where(deleted_at: nil).find_by(id: v_raw[:id])
+                next unless variant
+
+                if v_raw.key?(:shipping_specification_id)
+                  spec_id = v_raw[:shipping_specification_id].presence
+                  if spec_id
+                    spec = SpreeDelhivery::ShippingSpecification.for_store(current_store).find(spec_id)
+                    ov = SpreeDelhivery::VariantPackagingOverride.find_or_initialize_by(store_id: current_store.id, variant_id: variant.id)
+                    ov.assign_attributes(
+                      resolution_mode: 'specification',
+                      shipping_specification: spec,
+                      locked: ActiveModel::Type::Boolean.new.cast(v_raw[:locked]),
+                      reason: 'product_admin_override'
+                    )
+                    ov.save!
+                  else
+                    SpreeDelhivery::VariantPackagingOverride.for_store(current_store).where(variant_id: variant.id).delete_all
+                  end
+                elsif v_raw.key?(:locked)
+                  SpreeDelhivery::VariantPackagingOverride.for_store(current_store).where(variant_id: variant.id).update_all(
+                    locked: ActiveModel::Type::Boolean.new.cast(v_raw[:locked]),
+                    updated_at: Time.current
+                  )
+                end
+
+                if v_raw.key?(:cod_eligibility) || v_raw.key?(:surface_enabled) || v_raw.key?(:express_enabled)
+                  v_meta = variant.metadata.is_a?(Hash) ? variant.metadata.dup : {}
+                  v_ship = (v_meta['delhivery_shipping_defaults'] || {}).dup
+                  if v_raw.key?(:cod_eligibility)
+                    vcod = v_raw[:cod_eligibility].to_s
+                    v_ship['cod_eligibility'] = %w[inherit allow disallow].include?(vcod) ? vcod : 'inherit'
+                  end
+                  v_ship['surface_enabled'] = ActiveModel::Type::Boolean.new.cast(v_raw[:surface_enabled]) if v_raw.key?(:surface_enabled) && !v_raw[:surface_enabled].nil?
+                  v_ship['express_enabled'] = ActiveModel::Type::Boolean.new.cast(v_raw[:express_enabled]) if v_raw.key?(:express_enabled) && !v_raw[:express_enabled].nil?
+                  v_meta['delhivery_shipping_defaults'] = v_ship
+                  variant.update!(metadata: v_meta)
+                end
+              end
+            end
+
+            product_shipping
+          end
+
           private
+
+          def find_store_product(id_or_param)
+            scope = Spree::Product.where(store_id: current_store.id, deleted_at: nil)
+            if scope.respond_to?(:find_by_prefix_id) && id_or_param.to_s.start_with?('prod_')
+              found = scope.find_by_prefix_id(id_or_param.to_s)
+              return found if found
+            end
+            scope.find_by(id: id_or_param) || scope.find_by!(slug: id_or_param.to_s)
+          end
 
           def read_actions
             base = Spree::Api::V3::ScopedAuthorization::READ_ACTIONS +
-                   %w[specifications show_specification builder_context impact_preview coverage_grouped coverage_variants export_portable export_template]
+                   %w[specifications show_specification builder_context impact_preview coverage_grouped coverage_variants export_portable export_template product_shipping]
             if action_name == 'import_portable'
               dry_run_val, valid = parse_dry_run_param
               base += ['import_portable'] if valid && dry_run_val

@@ -2,6 +2,8 @@ import {
   Alert,
   AlertDescription,
   AlertTitle,
+  Badge,
+  Button,
   Card,
   CardContent,
   CardDescription,
@@ -18,6 +20,8 @@ import {
   SelectValue,
   Switch,
 } from '@spree/dashboard-ui'
+import { useState } from 'react'
+import { useDelhiveryCodSimulate } from '../hooks/use-delhivery'
 
 interface CodPricingSectionProps {
   preferences: Record<string, unknown>
@@ -26,6 +30,31 @@ interface CodPricingSectionProps {
 
 export function CodPricingSection({ preferences, onPrefChange }: CodPricingSectionProps) {
   const mode = String(preferences.cod_pricing_mode ?? 'fixed')
+  const [simOrderTotal, setSimOrderTotal] = useState('')
+  const [simItemTotal, setSimItemTotal] = useState('')
+  const simMutation = useDelhiveryCodSimulate()
+
+  function handleSimulate() {
+    if (!simOrderTotal.trim()) return
+    simMutation.mutate({
+      order_total_before_cod: simOrderTotal.trim(),
+      item_total: simItemTotal.trim() || undefined,
+      overrides: {
+        mode: preferences.cod_pricing_mode ?? 'fixed',
+        cod_surcharge: preferences.cod_surcharge ?? 0,
+        min_flat_fee: preferences.cod_min_flat_fee ?? 0,
+        percentage_rate: preferences.cod_percentage_rate ?? 0,
+        calculation_rule: preferences.cod_calculation_rule ?? 'higher_of_flat_or_percentage',
+        percentage_base: preferences.cod_percentage_base ?? 'order_total_before_cod',
+        handling_fee: preferences.cod_handling_fee ?? 0,
+        tax_inclusive: preferences.cod_tax_inclusive !== false,
+        tax_rate_percent: preferences.cod_tax_rate_percent ?? 18,
+        min_order_amount: preferences.cod_min_order_amount ?? 0,
+        max_collectible_amount: preferences.cod_max_collectible_amount ?? 0,
+        quote_fallback_mode: preferences.cod_quote_fallback_mode ?? 'contract_rate',
+      },
+    })
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -279,6 +308,72 @@ export function CodPricingSection({ preferences, onPrefChange }: CodPricingSecti
               />
             </div>
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">COD Pricing Simulator</CardTitle>
+          <CardDescription>
+            Preview exact BigDecimal customer COD surcharge, carrier expense, GST/tax, and collectible total using your current settings without saving or mutating orders.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs">Order Total Before COD (INR)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                placeholder="e.g. 2500.00"
+                value={simOrderTotal}
+                onChange={(e) => setSimOrderTotal(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className="text-xs">Item Total (optional)</Label>
+              <Input
+                type="number"
+                step="0.01"
+                placeholder="Defaults to order total"
+                value={simItemTotal}
+                onChange={(e) => setSimItemTotal(e.target.value)}
+              />
+            </div>
+            <div className="flex items-end">
+              <Button
+                type="button"
+                size="sm"
+                disabled={!simOrderTotal.trim() || simMutation.isPending}
+                onClick={handleSimulate}
+              >
+                {simMutation.isPending ? 'Simulating...' : 'Simulate COD Fee'}
+              </Button>
+            </div>
+          </div>
+
+          {simMutation.data && (
+            <Alert variant={simMutation.data.simulation.eligible ? 'default' : 'destructive'}>
+              <AlertTitle className="flex items-center gap-2">
+                <span>{simMutation.data.simulation.eligible ? 'COD Eligible' : 'COD Ineligible'}</span>
+                <Badge variant="outline">{simMutation.data.simulation.capability_status}</Badge>
+              </AlertTitle>
+              <AlertDescription className="mt-1 space-y-1 text-xs">
+                <div>
+                  Customer COD Fee: <strong>₹{simMutation.data.simulation.customer_cod_fee}</strong> · Estimated Carrier Cost:{' '}
+                  <strong>₹{simMutation.data.simulation.estimated_carrier_cod_fee}</strong> · Tax:{' '}
+                  <strong>₹{simMutation.data.simulation.tax_amount}</strong> · Collectible:{' '}
+                  <strong>₹{simMutation.data.simulation.collectible_amount}</strong>
+                </div>
+                <div className="font-mono text-muted-foreground">
+                  Source: {simMutation.data.simulation.quote_source} · {simMutation.data.simulation.formula_summary}
+                </div>
+                {simMutation.data.simulation.ineligible_reason && (
+                  <div>{simMutation.data.simulation.ineligible_reason}</div>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
         </CardContent>
       </Card>
     </div>

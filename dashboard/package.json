@@ -1,6 +1,6 @@
 {
   "name": "@umeshravani/spree-delhivery-dashboard",
-  "version": "6.5.1",
+  "version": "6.6.0",
   "description": "Native Spree 6 Dashboard plugin for Delhivery Shipping, COD Pricing, Packaging Profiles, and Rate Calculator",
   "license": "MIT",
   "type": "module",

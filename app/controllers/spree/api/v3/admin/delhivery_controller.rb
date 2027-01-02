@@ -157,6 +157,51 @@ module Spree
             render json: { error: e.message }, status: :unprocessable_entity
           end
 
+          # Read-only COD pricing simulator
+          def cod_simulate
+            integ = integration || SpreeDelhivery::Integration.new(store: current_store)
+            order_total = BigDecimal((params[:order_total_before_cod].presence || '0').to_s)
+            item_total = params[:item_total].present? ? BigDecimal(params[:item_total].to_s) : order_total
+
+            calc = if params[:overrides].is_a?(ActionController::Parameters) || params[:overrides].is_a?(Hash)
+                     ov = params[:overrides].to_unsafe_h.symbolize_keys
+                     SpreeDelhivery::CodPricing::Calculator.new(integ.cod_pricing_config.merge(ov))
+                   else
+                     integ.cod_pricing_calculator
+                   end
+
+            result = calc.calculate(
+              order_total_before_cod: order_total,
+              item_total: item_total,
+              quote_provider: SpreeDelhivery::CodPricing::QuoteProvider.new(client: nil, amount_aware: false)
+            )
+
+            render json: {
+              simulation: result.to_h,
+              amount_aware_verified: integ.respond_to?(:amount_aware_carrier_quote?) ? integ.amount_aware_carrier_quote? : false
+            }
+          rescue ArgumentError => e
+            render json: { error: e.message }, status: :unprocessable_entity
+          end
+
+          # Read-only qualification testing multiple collectible amounts against carrier API
+          def qualify_cod_capability
+            integ = integration
+            return render json: { error: 'Delhivery integration is not configured.' }, status: :unprocessable_entity unless integ
+
+            origin_pin = params[:origin_pin].presence || current_store.default_stock_location&.zipcode
+            destination_pin = params[:destination_pin].presence
+            return render json: { error: 'Origin and destination PIN codes are required.' }, status: :unprocessable_entity if origin_pin.blank? || destination_pin.blank?
+
+            report = SpreeDelhivery::CodPricing::CarrierCapability.qualify(
+              client: integ.client,
+              origin_pin: origin_pin,
+              destination_pin: destination_pin,
+              weight_in_grams: (params[:weight_in_grams].presence || 1000).to_i
+            )
+            render json: report
+          end
+
           # Read-only shipping measurement coverage & packaging readiness report for current store
           def measurement_coverage
             variants = store_active_variants_scope
@@ -485,7 +530,7 @@ module Spree
 
           def read_actions
             base = Spree::Api::V3::ScopedAuthorization::READ_ACTIONS +
-                   %w[metadata diagnostics measurement_coverage export_packaging_csv rate_preview]
+                   %w[metadata diagnostics measurement_coverage export_packaging_csv rate_preview cod_simulate qualify_cod_capability]
             if action_name == 'import_packaging_csv'
               dry_run_val, valid = parse_dry_run_param
               base += ['import_packaging_csv'] if valid && dry_run_val

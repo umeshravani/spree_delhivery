@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [6.6.0] — P4.5 Native Product Integration, Live Storefront Estimator & Amount-Aware COD Capability
+
+### Added
+- **P4.5B Explicit Carrier Capability Model (`SpreeDelhivery::CodPricing::CarrierCapability`)**: Distinguishes `amount_aware_carrier_quote`, `fixed_base_carrier_cod_quote`, `merchant_contract_calculation`, `merchant_fallback`, and `unavailable_cod_pricing`, with a read-only multi-amount qualification endpoint (`POST /api/v3/admin/delhivery/qualify_cod_capability`).
+- **P4.5C Hardened Contract COD Engine & Simulator**: Added `rounding_policy`, `effective_from` / `effective_to` date-window checks, `capability_status`, and `formula_summary` to `SpreeDelhivery::CodPricing::Calculator`, plus a real-time Admin **COD Pricing Simulator** (`POST /api/v3/admin/delhivery/cod_simulate`).
+- **P4.5D Native Product & Variant Shipping Integration**: Added `ProductDelhiveryShippingCard` via Spree 6.1.1's `product.form_sidebar` slot backed by `GET/PATCH /api/v3/admin/delhivery/products/:product_id/shipping` (supporting product & variant `cod_eligibility` `inherit/allow/disallow`, Surface/Express eligibility, variant overrides, locking, and live rate preview). Fixed Coverage & Exceptions mixed-option grouping safety (`mixed_group` detection & confirmation).
+- **P4.5E/F Storefront Shipping Estimator & Authoritative Checkout Totals**: Added store-scoped `GET/POST /api/v3/store/delhivery/estimate` endpoint with server-side caching and product/variant `cod_eligibility` enforcement in `Spree::Adjusters::DelhiveryCodFee`.
+
+### Fixed
+- **P4.5A Overview COD Discrepancy**: Fixed `OverviewSection` reading non-existent `preferences.cod_surcharge_amount` instead of `preferences.cod_surcharge`.
+- **P4.5H Merchant-Friendly Dropdowns**: Replaced raw technical values (`all`, `auto`, `code:asc`) in `<SelectValue>` with human-readable labels.
+
+---
+
 ## [6.5.1] — P4.4C Merchant-Neutral Production UI/UX, Safe Packaging CRUD & Scale Qualification
 
 ### Changed

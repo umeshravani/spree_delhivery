@@ -185,6 +185,8 @@ module SpreeDelhivery
 
         primary_opt = filters[:group_by_option_type].presence
         secondary_opt = filters[:secondary_option_type].presence
+        discovered_primary = primary_opt
+        discovered_secondary = secondary_opt
 
         each_store_variant(
           product_type_id: filters[:product_type_id],
@@ -202,11 +204,16 @@ module SpreeDelhivery
           totals[:conflict] += 1 if res.conflict
           totals[:anomaly] += 1 if anomalies.any?
 
-          opt_label_a, opt_label_b = resolve_dynamic_group_labels(ctx[:option_values], primary_opt, secondary_opt)
+          opt_label_a, opt_label_b, used_k1, used_k2 = resolve_dynamic_group_labels(ctx[:option_values], primary_opt, secondary_opt)
+          discovered_primary ||= used_k1
+          discovered_secondary ||= used_k2
           group_key = "#{opt_label_a}|||#{opt_label_b}"
+          full_sig = ctx[:option_values].sort.map { |k, v| "#{k}=#{v}" }.join('|')
 
           groups[group_key] ||= {
             group_key: group_key,
+            primary_option_name: used_k1 || 'Primary Option',
+            secondary_option_name: used_k2 || 'Secondary Option',
             primary_label: opt_label_a,
             secondary_label: opt_label_b,
             variant_count: 0,
@@ -216,6 +223,9 @@ module SpreeDelhivery
             overridden_count: 0,
             conflict_count: 0,
             anomaly_count: 0,
+            mixed_group: false,
+            distinct_signatures_count: 0,
+            _signatures: Set.new,
             specification_codes: [],
             sample_variant_ids: [],
             sample_skus: []
@@ -226,12 +236,15 @@ module SpreeDelhivery
           g[:"#{bucket}_count"] = (g[:"#{bucket}_count"] || 0) + 1
           g[:conflict_count] += 1 if res.conflict
           g[:anomaly_count] += 1 if anomalies.any?
+          g[:_signatures] << full_sig
+          g[:distinct_signatures_count] = g[:_signatures].size
+          g[:mixed_group] = g[:_signatures].size > 1
           g[:specification_codes] << res.specification.code if res.specification && !g[:specification_codes].include?(res.specification.code)
           g[:sample_variant_ids] << variant.id if g[:sample_variant_ids].size < 200
           g[:sample_skus] << variant.sku if variant.sku.present? && g[:sample_skus].size < 5
         end
 
-        all_groups = groups.values.sort_by { |g| [-g[:missing_count], -g[:bare_only_count], g[:primary_label], g[:secondary_label]] }
+        all_groups = groups.values.map { |g| g.except(:_signatures) }.sort_by { |g| [-g[:missing_count], -g[:bare_only_count], g[:primary_label], g[:secondary_label]] }
         page = (filters[:page].presence || 1).to_i.clamp(1, 10_000)
         per_page = (filters[:per_page].presence || 50).to_i.clamp(1, 200)
         total_count = all_groups.size
@@ -374,7 +387,7 @@ module SpreeDelhivery
       end
 
       def resolve_dynamic_group_labels(opt_map, primary_opt, secondary_opt)
-        return ['All Variants', '—'] if opt_map.blank?
+        return ['All Variants', '—', nil, nil] if opt_map.blank?
 
         keys = opt_map.keys.sort
         k1 = primary_opt.present? ? primary_opt.downcase : keys[0]
@@ -382,7 +395,7 @@ module SpreeDelhivery
 
         val1 = k1 && opt_map[k1].present? ? opt_map[k1] : 'Uncategorized'
         val2 = k2 && k2 != k1 && opt_map[k2].present? ? opt_map[k2] : '—'
-        [val1, val2]
+        [val1, val2, k1, (k2 != k1 ? k2 : nil)]
       end
 
       def build_from_spec(spec, status:, source:, rule: nil, override: nil, conflict: false, conflicting_rule_ids: [])

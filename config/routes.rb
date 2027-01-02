@@ -6,12 +6,16 @@ Spree::Core::Engine.add_routes do
       namespace :store do
         get 'delhivery/serviceability', to: 'delhivery#serviceability'
         get 'delhivery/check', to: 'delhivery#serviceability'
+        get 'delhivery/estimate', to: 'delhivery#estimate'
+        post 'delhivery/estimate', to: 'delhivery#estimate'
       end
 
       namespace :admin do
         get 'delhivery/metadata', to: 'delhivery#metadata'
         post 'delhivery/ensure_profiles', to: 'delhivery#ensure_profiles'
         post 'delhivery/rate_preview', to: 'delhivery#rate_preview'
+        post 'delhivery/cod_simulate', to: 'delhivery#cod_simulate'
+        post 'delhivery/qualify_cod_capability', to: 'delhivery#qualify_cod_capability'
         get 'delhivery/measurement_coverage', to: 'delhivery#measurement_coverage'
         post 'delhivery/assign_packaging', to: 'delhivery#assign_packaging'
         get 'delhivery/export_packaging_csv', to: 'delhivery#export_packaging_csv'
@@ -36,6 +40,9 @@ Spree::Core::Engine.add_routes do
         get 'delhivery/packaging/export_portable', to: 'delhivery_packaging#export_portable'
         get 'delhivery/packaging/export_template', to: 'delhivery_packaging#export_template'
         post 'delhivery/packaging/import_portable', to: 'delhivery_packaging#import_portable'
+
+        get 'delhivery/products/:product_id/shipping', to: 'delhivery_packaging#product_shipping'
+        patch 'delhivery/products/:product_id/shipping', to: 'delhivery_packaging#update_product_shipping'
       end
     end
   end

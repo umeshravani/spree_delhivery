@@ -1,4 +1,5 @@
 import { defineDashboardPlugin } from '@spree/dashboard-core'
+import { ProductDelhiveryShippingCard } from './components/ProductDelhiveryShippingCard'
 import { DelhiverySettingsPage } from './pages/DelhiverySettingsPage'
 
 defineDashboardPlugin({
@@ -27,7 +28,16 @@ defineDashboardPlugin({
       subject: 'integration',
     },
   ],
+  slots: {
+    'product.form_sidebar': [
+      {
+        id: 'spree-delhivery-product-shipping',
+        component: ProductDelhiveryShippingCard as never,
+        position: 280,
+      },
+    ],
+  },
 })
 
-export { DelhiverySettingsPage }
+export { DelhiverySettingsPage, ProductDelhiveryShippingCard }
 export { sanitizeDelhiveryPreferencesForSave } from './hooks/use-delhivery'
