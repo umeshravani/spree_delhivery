@@ -44,13 +44,11 @@ module SpreeDelhivery
 
     def effective_dimensions_cm
       if package_type.present? && (packed_length_cm.to_d <= 0 || packed_breadth_cm.to_d <= 0 || packed_height_cm.to_d <= 0)
-        dims = SpreeDelhivery::Packaging::MeasurementConverter.dimensions_to_cm(
-          length: package_type.length,
-          breadth: package_type.width,
-          height: package_type.height,
-          unit: package_type.dimensions_unit
-        )
-        return dims if dims
+        return {
+          length_cm: SpreeDelhivery::MeasurementConverter.to_centimeters!(package_type.length, unit: package_type.dimensions_unit.presence || 'cm'),
+          breadth_cm: SpreeDelhivery::MeasurementConverter.to_centimeters!(package_type.width, unit: package_type.dimensions_unit.presence || 'cm'),
+          height_cm: SpreeDelhivery::MeasurementConverter.to_centimeters!(package_type.height, unit: package_type.dimensions_unit.presence || 'cm')
+        }
       end
 
       return nil unless packed_length_cm.to_d.positive? && packed_breadth_cm.to_d.positive? && packed_height_cm.to_d.positive?
@@ -67,9 +65,9 @@ module SpreeDelhivery
       return tare if tare.positive?
 
       if package_type&.weight.to_d.positive?
-        return SpreeDelhivery::Packaging::MeasurementConverter.weight_to_grams(
+        return SpreeDelhivery::MeasurementConverter.to_grams!(
           package_type.weight,
-          package_type.weight_unit
+          unit: package_type.weight_unit.presence || 'g'
         )
       end
 

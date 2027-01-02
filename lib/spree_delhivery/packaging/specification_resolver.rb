@@ -465,22 +465,33 @@ module SpreeDelhivery
                                                   .pluck(:product_id)
                                                   .to_set
 
-        scope.includes(product: :product_type, option_values: :option_type).find_each(batch_size: 500) do |variant|
-          next if variant.is_master? && multi_variant_product_ids.include?(variant.product_id)
-
-          opt_map = {}
-          variant.option_values.each do |ov|
-            name = ov.option_type&.presentation.presence || ov.option_type&.name.presence
-            val = ov.presentation.presence || ov.name.presence
-            opt_map[name.to_s.downcase] = val.to_s if name.present? && val.present?
+        scope.includes(product: :product_type).find_in_batches(batch_size: 1000) do |batch|
+          batch_ids = batch.map(&:id)
+          opt_rows = if defined?(Spree::OptionValueVariant)
+                       Spree::OptionValueVariant
+                         .joins(option_value: :option_type)
+                         .where(variant_id: batch_ids)
+                         .pluck('spree_option_value_variants.variant_id', 'spree_option_types.name', 'spree_option_types.label', 'spree_option_values.name', 'spree_option_values.label')
+                     else
+                       []
+                     end
+          opts_by_vid = Hash.new { |h, k| h[k] = {} }
+          opt_rows.each do |vid, ot_name, ot_label, ov_name, ov_label|
+            key = (ot_label.presence || ot_name).to_s.downcase
+            val = (ov_label.presence || ov_name).to_s
+            opts_by_vid[vid][key] = val if key.present? && val.present?
           end
 
-          ctx = {
-            product: variant.product,
-            option_values: opt_map,
-            digital: (variant.respond_to?(:digital?) && variant.digital?) || (variant.product.respond_to?(:digital?) && variant.product.digital?)
-          }
-          yield variant, ctx
+          batch.each do |variant|
+            next if variant.is_master? && multi_variant_product_ids.include?(variant.product_id)
+
+            ctx = {
+              product: variant.product,
+              option_values: opts_by_vid[variant.id],
+              digital: (variant.respond_to?(:digital?) && variant.digital?) || (variant.product.respond_to?(:digital?) && variant.product.digital?)
+            }
+            yield variant, ctx
+          end
         end
       end
 

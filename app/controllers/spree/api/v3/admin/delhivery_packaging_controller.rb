@@ -428,31 +428,31 @@ module Spree
             w_unit = raw.delete('weight_unit').presence || 'g'
 
             if raw.key?('length') && raw['length'].present?
-              raw['packed_length_cm'] = SpreeDelhivery::Packaging::MeasurementConverter.to_centimeters!(raw.delete('length'), unit: dim_unit)
+              raw['packed_length_cm'] = SpreeDelhivery::MeasurementConverter.to_centimeters!(raw.delete('length'), unit: dim_unit)
             else
               raw.delete('length')
             end
 
             if raw.key?('width') && raw['width'].present?
-              raw['packed_breadth_cm'] = SpreeDelhivery::Packaging::MeasurementConverter.to_centimeters!(raw.delete('width'), unit: dim_unit)
+              raw['packed_breadth_cm'] = SpreeDelhivery::MeasurementConverter.to_centimeters!(raw.delete('width'), unit: dim_unit)
             else
               raw.delete('width')
             end
 
             if raw.key?('height') && raw['height'].present?
-              raw['packed_height_cm'] = SpreeDelhivery::Packaging::MeasurementConverter.to_centimeters!(raw.delete('height'), unit: dim_unit)
+              raw['packed_height_cm'] = SpreeDelhivery::MeasurementConverter.to_centimeters!(raw.delete('height'), unit: dim_unit)
             else
               raw.delete('height')
             end
 
             if raw.key?('packed_weight') && raw['packed_weight'].present?
-              raw['packed_weight_grams'] = SpreeDelhivery::Packaging::MeasurementConverter.to_grams!(raw.delete('packed_weight'), unit: w_unit)
+              raw['packed_weight_grams'] = SpreeDelhivery::MeasurementConverter.to_grams!(raw.delete('packed_weight'), unit: w_unit)
             else
               raw.delete('packed_weight')
             end
 
             if raw.key?('empty_packaging_weight') && raw['empty_packaging_weight'].present?
-              raw['tare_weight_grams'] = SpreeDelhivery::Packaging::MeasurementConverter.to_grams!(raw.delete('empty_packaging_weight'), unit: w_unit)
+              raw['tare_weight_grams'] = SpreeDelhivery::MeasurementConverter.to_grams!(raw.delete('empty_packaging_weight'), unit: w_unit)
             else
               raw.delete('empty_packaging_weight')
             end

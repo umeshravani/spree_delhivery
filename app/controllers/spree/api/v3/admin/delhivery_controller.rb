@@ -27,7 +27,8 @@ module Spree
 
             profile_status = check_delhivery_profiles_status
 
-            integ_meta = integration&.metadata.is_a?(Hash) ? integration.metadata : {}
+            status_cache_key = integration&.persisted? ? "spree_delhivery:status:#{integration.id}" : nil
+            integ_meta = (status_cache_key && Rails.cache.read(status_cache_key)) || {}
 
             if token.blank?
               return render json: {
@@ -48,13 +49,12 @@ module Spree
             client = SpreeDelhivery::Client.new(api_token: token, test_mode: test_mode, store_key: current_store.id)
             connected = client.check_pincode(current_store.default_stock_location&.zipcode || '110001')
 
-            if integration&.persisted? && params[:api_token].blank?
-              updated_meta = integ_meta.merge(
+            if status_cache_key && params[:api_token].blank?
+              integ_meta = integ_meta.merge(
                 'last_connection_check_at' => Time.now.utc.iso8601,
                 'last_connection_ok' => !!connected
               )
-              integration.update_column(:metadata, updated_meta)
-              integ_meta = updated_meta
+              Rails.cache.write(status_cache_key, integ_meta, expires_in: 30.days)
             end
 
             pickup_locations = client.fetch_pickup_locations
@@ -135,10 +135,11 @@ module Spree
             now = Time.current
 
             if integ.persisted? && preview[:quotes].is_a?(Hash) && preview[:quotes].values.any? { |q| q[:available] && q[:http_status].to_i == 200 }
-              imeta = integ.metadata.is_a?(Hash) ? integ.metadata.dup : {}
+              status_cache_key = "spree_delhivery:status:#{integ.id}"
+              imeta = Rails.cache.read(status_cache_key) || {}
               imeta['last_quote_verified_at'] = now.iso8601
               imeta['last_quote_ok'] = true
-              integ.update_column(:metadata, imeta)
+              Rails.cache.write(status_cache_key, imeta, expires_in: 30.days)
             end
 
             render json: preview.merge(
