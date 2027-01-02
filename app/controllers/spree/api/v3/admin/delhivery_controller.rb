@@ -13,6 +13,9 @@ module Spree
 
           VALID_WEIGHT_UNITS = %w[g kg lb oz].freeze
           VALID_DIMENSION_UNITS = %w[mm cm m in ft].freeze
+          TRUTHY_DRY_RUN_VALUES = %w[1 true yes on t y].freeze
+          FALSY_DRY_RUN_VALUES = %w[0 false no off f n].freeze
+          ALLOWED_MEASUREMENT_BASES = %w[bare_product_measurements packed_parcel].freeze
 
           def metadata
             token = params[:api_token].presence || integration&.preferred_api_token
@@ -289,10 +292,20 @@ module Spree
           end
 
           def import_packaging_csv
+            dry_run, valid_dry_run = parse_dry_run_param
+            unless valid_dry_run
+              return render json: {
+                dry_run: false,
+                valid: false,
+                errors: ["Invalid dry_run value '#{params[:dry_run]}'. Allowed boolean values: true, false, 1, 0, yes, no."],
+                candidate_count: 0,
+                updated_count: 0
+              }, status: :unprocessable_entity
+            end
+
             raw_csv = params[:csv_content].presence || params[:file]&.read
             return render json: { error: 'csv_content or file is required' }, status: :unprocessable_entity if raw_csv.blank?
 
-            dry_run = params[:dry_run].nil? ? true : ActiveModel::Type::Boolean.new.cast(params[:dry_run])
             rows = ::CSV.parse(raw_csv, headers: true)
 
             errors = []
@@ -346,6 +359,12 @@ module Spree
                 end
               end
 
+              basis = row['measurement_basis'].to_s.strip.presence
+              if basis.present? && !ALLOWED_MEASUREMENT_BASES.include?(basis)
+                errors << "Line #{line_no}: invalid measurement_basis '#{basis}' (allowed: #{ALLOWED_MEASUREMENT_BASES.join(', ')})"
+                next
+              end
+
               updates << {
                 variant: variant,
                 weight: w,
@@ -355,7 +374,7 @@ module Spree
                 depth: d,
                 dimensions_unit: du,
                 carton_package_type_id: carton_id&.to_i,
-                measurement_basis: row['measurement_basis'].to_s.strip.presence
+                measurement_basis: basis
               }
             end
 
@@ -413,11 +432,23 @@ module Spree
 
           private
 
+          def parse_dry_run_param
+            raw = params[:dry_run]
+            return [true, true] if raw.nil? || raw.to_s.strip.empty?
+
+            normalized = raw.to_s.strip.downcase
+            return [true, true] if TRUTHY_DRY_RUN_VALUES.include?(normalized)
+            return [false, true] if FALSY_DRY_RUN_VALUES.include?(normalized)
+
+            [false, false]
+          end
+
           def read_actions
             base = Spree::Api::V3::ScopedAuthorization::READ_ACTIONS +
                    %w[metadata diagnostics measurement_coverage export_packaging_csv rate_preview]
-            if action_name == 'import_packaging_csv' && params[:dry_run].to_s != 'false'
-              base += ['import_packaging_csv']
+            if action_name == 'import_packaging_csv'
+              dry_run_val, valid = parse_dry_run_param
+              base += ['import_packaging_csv'] if valid && dry_run_val
             end
             base
           end
