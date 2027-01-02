@@ -260,7 +260,7 @@ module Spree
 
           def export_packaging_csv
             variants = store_active_variants_scope.includes(:product, option_values: :option_type).order(:id)
-            csv_data = CSV.generate(headers: true) do |csv|
+            csv_data = ::CSV.generate(headers: true) do |csv|
               csv << %w[
                 variant_id sku product_name options_text
                 weight weight_unit height width depth dimensions_unit
@@ -293,7 +293,7 @@ module Spree
             return render json: { error: 'csv_content or file is required' }, status: :unprocessable_entity if raw_csv.blank?
 
             dry_run = params[:dry_run].nil? ? true : ActiveModel::Type::Boolean.new.cast(params[:dry_run])
-            rows = CSV.parse(raw_csv, headers: true)
+            rows = ::CSV.parse(raw_csv, headers: true)
 
             errors = []
             updates = []
@@ -394,7 +394,7 @@ module Spree
               updated_count: updated_count,
               errors: []
             }
-          rescue CSV::MalformedCSVError => e
+          rescue ::CSV::MalformedCSVError => e
             render json: { dry_run: true, valid: false, errors: ["Malformed CSV: #{e.message}"], candidate_count: 0, updated_count: 0 }, status: :unprocessable_entity
           end
 
