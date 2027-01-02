@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [6.5.1] — P4.4C Merchant-Neutral Production UI/UX, Safe Packaging CRUD & Scale Qualification
+
+### Changed
+- Removed all merchant-specific examples, hardcoded PINs, sample weights/dimensions, and artwork/frame terminology from generic plugin code, `RateCalculatorCard`, `LiveQuoteVerifier`, and `PackagingProfilesSection`.
+- Upgraded `OverviewSection` to display verified connection & quote check timestamps, environment badge, active COD strategy, and separate Measurement Coverage vs. Verified Packaging Coverage without double-counting.
+- Upgraded `DelhiverySettingsPage` with dirty-state tracking (Save Settings only appears for pending integration setting changes; Packaging CRUD operates independently) and unsaved-changes tab-switch protection.
+- Replaced inline specification creation with a searchable, filterable, sortable, server-paginated Shipping Specifications resource page (`New Specification` modal, unit normalization, live derived preview, revision history, duplicate, activate/deactivate, and safe dependency-validated deletion with reassignment).
+- Added Visual Assignment Rule Builder (`GET /api/v3/admin/delhivery/packaging/builder_context`) populated from the store's actual product types, products, and option types with AND/OR semantics and mandatory Impact Preview confirmation.
+- Upgraded Coverage & Exceptions with dynamic option-type grouping, server-side pagination, anomaly flags, batch actions (`bulk_action`), and portable JSON/CSV blank templates + conflict policies (`overwrite`, `skip`, `fail`).
+
+---
+
 ## [6.5.0] — P4.4B Reusable Shipping Specifications, Packaging Rules & Portable Import/Export
 
 ### Added

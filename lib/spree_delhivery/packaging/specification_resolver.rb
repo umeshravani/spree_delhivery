@@ -112,21 +112,39 @@ module SpreeDelhivery
         combined_rules = (existing_rules + [candidate]).select(&:active?)
 
         overrides_map = load_overrides_map
+        matched_product_ids = Set.new
         stats = {
           total_variants_scanned: 0,
+          matched_products_count: 0,
+          matched_variants_count: 0,
           matched_count: 0,
           newly_covered_count: 0,
           reassigned_count: 0,
+          unaffected_count: 0,
+          excluded_digital_count: 0,
           locked_override_skipped_count: 0,
           conflict_count: 0,
+          missing_measurements_count: 0,
           sample_matches: []
         }
 
         each_store_variant do |variant, ctx|
           stats[:total_variants_scanned] += 1
-          next unless candidate.matches_variant?(variant, context: ctx)
+          if ctx[:digital]
+            stats[:excluded_digital_count] += 1
+            next
+          end
 
+          unless candidate.matches_variant?(variant, context: ctx)
+            stats[:unaffected_count] += 1
+            next
+          end
+
+          matched_product_ids << variant.product_id
+          stats[:matched_variants_count] += 1
           stats[:matched_count] += 1
+          stats[:missing_measurements_count] += 1 unless positive_measurements?(variant)
+
           override = overrides_map[variant.id]
           if override&.locked?
             stats[:locked_override_skipped_count] += 1
@@ -155,6 +173,7 @@ module SpreeDelhivery
           end
         end
 
+        stats[:matched_products_count] = matched_product_ids.size
         stats
       end
 
@@ -162,34 +181,41 @@ module SpreeDelhivery
         rules = load_active_rules
         overrides_map = load_overrides_map
         groups = {}
-        totals = { total: 0, ready: 0, bare_only: 0, missing: 0, overridden: 0, conflict: 0, digital_excluded: 0 }
+        totals = { total: 0, ready: 0, bare_only: 0, missing: 0, overridden: 0, conflict: 0, digital_excluded: 0, anomaly: 0 }
 
-        each_store_variant(product_type_id: filters[:product_type_id], search: filters[:search]) do |variant, ctx|
+        primary_opt = filters[:group_by_option_type].presence
+        secondary_opt = filters[:secondary_option_type].presence
+
+        each_store_variant(
+          product_type_id: filters[:product_type_id],
+          product_id: filters[:product_id],
+          search: filters[:search]
+        ) do |variant, ctx|
           res = resolve(variant, rules: rules, overrides_by_variant_id: overrides_map, context: ctx)
-          construction = extract_option(ctx[:option_values], %w[material construction finish frame]) || 'Standard'
-          size_label = extract_option(ctx[:option_values], %w[size dimensions]) || 'Default'
-
-          next if filters[:construction].present? && !construction.casecmp(filters[:construction].to_s).zero?
-          next if filters[:size].present? && !size_label.casecmp(filters[:size].to_s).zero?
-
           bucket = classify_bucket(variant, res)
-          next if filters[:status].present? && bucket != filters[:status].to_s
+          anomalies = detect_anomalies(variant)
+
+          next unless matches_common_filters?(variant, ctx, res, bucket, anomalies, filters)
 
           totals[:total] += 1
           totals[bucket.to_sym] = (totals[bucket.to_sym] || 0) + 1
           totals[:conflict] += 1 if res.conflict
+          totals[:anomaly] += 1 if anomalies.any?
 
-          group_key = "#{construction}|||#{size_label}"
+          opt_label_a, opt_label_b = resolve_dynamic_group_labels(ctx[:option_values], primary_opt, secondary_opt)
+          group_key = "#{opt_label_a}|||#{opt_label_b}"
+
           groups[group_key] ||= {
             group_key: group_key,
-            construction: construction,
-            size: size_label,
+            primary_label: opt_label_a,
+            secondary_label: opt_label_b,
             variant_count: 0,
             ready_count: 0,
             bare_only_count: 0,
             missing_count: 0,
             overridden_count: 0,
             conflict_count: 0,
+            anomaly_count: 0,
             specification_codes: [],
             sample_variant_ids: [],
             sample_skus: []
@@ -199,18 +225,165 @@ module SpreeDelhivery
           g[:variant_count] += 1
           g[:"#{bucket}_count"] = (g[:"#{bucket}_count"] || 0) + 1
           g[:conflict_count] += 1 if res.conflict
+          g[:anomaly_count] += 1 if anomalies.any?
           g[:specification_codes] << res.specification.code if res.specification && !g[:specification_codes].include?(res.specification.code)
-          g[:sample_variant_ids] << variant.id if g[:sample_variant_ids].size < 50
+          g[:sample_variant_ids] << variant.id if g[:sample_variant_ids].size < 200
           g[:sample_skus] << variant.sku if variant.sku.present? && g[:sample_skus].size < 5
+        end
+
+        all_groups = groups.values.sort_by { |g| [-g[:missing_count], -g[:bare_only_count], g[:primary_label], g[:secondary_label]] }
+        page = (filters[:page].presence || 1).to_i.clamp(1, 10_000)
+        per_page = (filters[:per_page].presence || 50).to_i.clamp(1, 200)
+        total_count = all_groups.size
+        paged_groups = all_groups.slice((page - 1) * per_page, per_page) || []
+
+        {
+          totals: totals,
+          groups: paged_groups,
+          meta: {
+            page: page,
+            per_page: per_page,
+            total_count: total_count,
+            total_pages: (total_count.to_f / per_page).ceil
+          }
+        }
+      end
+
+      def variants_coverage(filters = {})
+        rules = load_active_rules
+        overrides_map = load_overrides_map
+        matched = []
+        totals = { total: 0, ready: 0, bare_only: 0, missing: 0, overridden: 0, conflict: 0, anomaly: 0 }
+
+        page = (filters[:page].presence || 1).to_i.clamp(1, 10_000)
+        per_page = (filters[:per_page].presence || 50).to_i.clamp(1, 200)
+        offset = (page - 1) * per_page
+
+        each_store_variant(
+          product_type_id: filters[:product_type_id],
+          product_id: filters[:product_id],
+          search: filters[:search]
+        ) do |variant, ctx|
+          res = resolve(variant, rules: rules, overrides_by_variant_id: overrides_map, context: ctx)
+          bucket = classify_bucket(variant, res)
+          anomalies = detect_anomalies(variant)
+
+          next unless matches_common_filters?(variant, ctx, res, bucket, anomalies, filters)
+
+          totals[:total] += 1
+          totals[bucket.to_sym] = (totals[bucket.to_sym] || 0) + 1
+          totals[:conflict] += 1 if res.conflict
+          totals[:anomaly] += 1 if anomalies.any?
+
+          idx = totals[:total] - 1
+          next unless idx >= offset && matched.size < per_page
+
+          ov = overrides_map[variant.id]
+          matched << {
+            id: variant.id,
+            sku: variant.sku,
+            product_id: variant.product_id,
+            product_name: ctx[:product]&.name,
+            product_type_name: ctx[:product]&.try(:product_type)&.name,
+            options_text: ctx[:option_values].map { |k, v| "#{k}: #{v}" }.join(', '),
+            weight: variant.weight&.to_f,
+            weight_unit: variant.weight_unit.presence || 'g',
+            depth: variant.depth&.to_f,
+            width: variant.width&.to_f,
+            height: variant.height&.to_f,
+            dimensions_unit: variant.dimensions_unit.presence || 'cm',
+            readiness_bucket: bucket,
+            assignment_source: res.source,
+            specification_id: res.specification&.id,
+            specification_code: res.specification&.code,
+            specification_version: res.specification&.version,
+            rule_id: res.rule&.id,
+            rule_name: res.rule&.name,
+            locked: ov&.locked? || false,
+            conflict: res.conflict || false,
+            anomalies: anomalies
+          }
         end
 
         {
           totals: totals,
-          groups: groups.values.sort_by { |g| [-g[:missing_count], -g[:bare_only_count], g[:construction], g[:size]] }
+          variants: matched,
+          meta: {
+            page: page,
+            per_page: per_page,
+            total_count: totals[:total],
+            total_pages: (totals[:total].to_f / per_page).ceil
+          }
         }
       end
 
       private
+
+      def matches_common_filters?(variant, ctx, res, bucket, anomalies, filters)
+        return false if filters[:specification_id].present? && res.specification&.id != filters[:specification_id].to_i
+        return false if filters[:status].present? && bucket != filters[:status].to_s
+        return false if filters[:readiness_status].present? && bucket != filters[:readiness_status].to_s
+        return false if filters[:assignment_source].present? && res.source.to_s != filters[:assignment_source].to_s
+        return false if ActiveModel::Type::Boolean.new.cast(filters[:conflict_only]) && !res.conflict
+        return false if ActiveModel::Type::Boolean.new.cast(filters[:locked_only]) && !res.override&.locked?
+        return false if ActiveModel::Type::Boolean.new.cast(filters[:anomaly_only]) && anomalies.empty?
+
+        if filters[:measurement_status].present?
+          has_pos = positive_measurements?(variant)
+          return false if filters[:measurement_status] == 'measured' && !has_pos
+          return false if filters[:measurement_status] == 'missing' && has_pos
+        end
+
+        if filters[:option_type].present? && filters[:option_value].present?
+          actual = ctx[:option_values][filters[:option_type].to_s.downcase]
+          return false unless actual.to_s.casecmp(filters[:option_value].to_s).zero?
+        end
+
+        true
+      end
+
+      def positive_measurements?(variant)
+        variant.weight.to_d.positive? &&
+          variant.depth.to_d.positive? &&
+          variant.width.to_d.positive? &&
+          variant.height.to_d.positive? &&
+          variant.weight_unit.present? &&
+          variant.dimensions_unit.present?
+      end
+
+      def detect_anomalies(variant)
+        anomalies = []
+        w = variant.weight.to_d
+        d = variant.depth.to_d
+        wi = variant.width.to_d
+        h = variant.height.to_d
+
+        if (w.positive? || d.positive? || wi.positive? || h.positive?) && !(w.positive? && d.positive? && wi.positive? && h.positive?)
+          anomalies << 'partial_measurements'
+        end
+
+        if (w.positive? && variant.weight_unit.blank?) || ((d.positive? || wi.positive? || h.positive?) && variant.dimensions_unit.blank?)
+          anomalies << 'missing_units'
+        end
+
+        if variant.dimensions_unit.to_s.downcase == 'mm' && h.positive? && h < BigDecimal('5') && (wi >= BigDecimal('300') || d >= BigDecimal('300'))
+          anomalies << 'extreme_thin_height_mm'
+        end
+
+        anomalies
+      end
+
+      def resolve_dynamic_group_labels(opt_map, primary_opt, secondary_opt)
+        return ['All Variants', '—'] if opt_map.blank?
+
+        keys = opt_map.keys.sort
+        k1 = primary_opt.present? ? primary_opt.downcase : keys[0]
+        k2 = secondary_opt.present? ? secondary_opt.downcase : keys[1]
+
+        val1 = k1 && opt_map[k1].present? ? opt_map[k1] : 'Uncategorized'
+        val2 = k2 && k2 != k1 && opt_map[k2].present? ? opt_map[k2] : '—'
+        [val1, val2]
+      end
 
       def build_from_spec(spec, status:, source:, rule: nil, override: nil, conflict: false, conflicting_rule_ids: [])
         dims = spec.effective_dimensions_cm || {}
@@ -274,25 +447,25 @@ module SpreeDelhivery
         rule
       end
 
-      def each_store_variant(product_type_id: nil, search: nil)
+      def each_store_variant(product_type_id: nil, product_id: nil, search: nil)
         scope = Spree::Variant.joins(:product)
                               .where(spree_products: { store_id: @store.id, deleted_at: nil })
                               .where(deleted_at: nil)
         scope = scope.where(spree_products: { product_type_id: product_type_id }) if product_type_id.present?
+        scope = scope.where(product_id: product_id) if product_id.present?
         if search.present?
           q = "%#{ActiveRecord::Base.sanitize_sql_like(search.to_s.strip)}%"
           scope = scope.where('spree_variants.sku ILIKE ? OR spree_products.name ILIKE ?', q, q)
         end
 
-        # Exclude master only when product has non-master variants
         multi_variant_product_ids = Spree::Variant.joins(:product)
-                                                  .where(spree_products: { store_id: @store.id })
+                                                  .where(spree_products: { store_id: @store.id, deleted_at: nil })
                                                   .where(is_master: false, deleted_at: nil)
                                                   .distinct
                                                   .pluck(:product_id)
                                                   .to_set
 
-        scope.includes(:product, option_values: :option_type).find_each(batch_size: 500) do |variant|
+        scope.includes(product: :product_type, option_values: :option_type).find_each(batch_size: 500) do |variant|
           next if variant.is_master? && multi_variant_product_ids.include?(variant.product_id)
 
           opt_map = {}
@@ -321,18 +494,6 @@ module SpreeDelhivery
         false
       end
 
-      def extract_option(opt_map, candidates)
-        return nil unless opt_map.is_a?(Hash)
-
-        candidates.each do |cand|
-          return opt_map[cand] if opt_map[cand].present?
-
-          key = opt_map.keys.find { |k| k.include?(cand) }
-          return opt_map[key] if key && opt_map[key].present?
-        end
-        nil
-      end
-
       def classify_bucket(variant, res)
         return 'digital_excluded' if res.status == 'digital_excluded'
         return 'overridden' if res.status == 'override'
@@ -341,9 +502,7 @@ module SpreeDelhivery
         vmeta = variant.metadata.is_a?(Hash) ? variant.metadata : {}
         return 'ready' if vmeta['delhivery_packaging_profile'].is_a?(Hash) || vmeta['delhivery_parcel_override'].is_a?(Hash)
 
-        has_bare = variant.weight.to_d.positive? && variant.depth.to_d.positive? &&
-                   variant.width.to_d.positive? && variant.height.to_d.positive?
-        has_bare ? 'bare_only' : 'missing'
+        positive_measurements?(variant) ? 'bare_only' : 'missing'
       end
     end
   end

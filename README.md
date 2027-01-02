@@ -2,7 +2,7 @@
 
 # Spree Delhivery (Spree 6 Commerce)
 
-[![Spree Commerce](https://img.shields.io/badge/Spree-6.0.4%20Tested-green.svg)](https://spreecommerce.org)
+[![Spree Commerce](https://img.shields.io/badge/Spree-6.1.1%20Tested-green.svg)](https://spreecommerce.org)
 [![Rails Version](https://img.shields.io/badge/Rails-8.1.4-blue.svg)](https://rubyonrails.org)
 [![Ruby Version](https://img.shields.io/badge/Ruby-4.0.9-ruby.svg)](https://www.ruby-lang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -21,7 +21,7 @@ Provides real-time shipping rate calculation, automated AWB generation, multi-ve
   - Applied automatically as a native typed line item (`Spree::Fee`, `kind: 'cod'`) via Spree 6's adjusters pipeline (`Spree::Adjusters::DelhiveryCodFee`).
   - Appears dynamically in storefront checkout when COD is selected and disappears when switching to prepaid methods (e.g., Razorpay).
   - Copied cleanly onto completed orders for consistent invoicing.
-- **Admin Integrations Gallery & 6-Section Settings Plugin (`@umeshravani/spree-delhivery-dashboard`)**: Registers in Spree Admin **Settings → Integrations → Delhivery** with organized tabs for **Overview**, **Connection**, **Shipping & Rates** (including a read-only **Delhivery Rate Calculator**), **COD Pricing**, **Packaging Profiles** (native `Spree::PackageType`, readiness breakdown, bulk assignment, and dry-run CSV import/export), and **Advanced**.
+- **Admin Integrations Gallery & 6-Section Settings Plugin (`@umeshravani/spree-delhivery-dashboard`)**: Registers in Spree Admin **Settings → Integrations → Delhivery** with organized tabs for **Overview**, **Connection**, **Shipping & Rates** (including a read-only **Delhivery Rate Calculator**), **COD Pricing**, **Packaging** (versioned Shipping Specifications, native `Spree::PackageType` library, Visual Assignment Rule Builder with Impact Preview, scalable grouped/variant Coverage & Exceptions, and portable JSON/CSV import/export), and **Diagnostics & Advanced**.
 - **Idempotent Upgrade & Token Safety**: Ordinary settings updates preserve masked API tokens, merchant-edited delivery profiles/methods, and disabled COD payment methods.
 - **Encrypted Secrets at Rest**: API token is secured using Rails Active Record encryption (`V-3730`).
 - **Automated Fulfillment & Native Carrier Registration**: AWB assignment, label generation, dispatch tracking, and automatic registration of `delhivery` (`Delhivery`, `https://www.delhivery.com/track/package/:tracking`) in Spree 6.1+'s native `Spree.tracking_carriers` registry (Admin & Seller tracking carrier dropdowns work out of the box with zero custom initializers).

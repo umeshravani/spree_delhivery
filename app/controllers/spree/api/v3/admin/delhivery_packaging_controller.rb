@@ -11,12 +11,36 @@ module Spree
 
           TRUTHY_DRY_RUN_VALUES = %w[1 true yes on t y].freeze
           FALSY_DRY_RUN_VALUES = %w[0 false no off f n].freeze
+          SORTABLE_SPEC_COLUMNS = %w[code name version updated_at packed_weight_grams].freeze
 
           def specifications
-            specs = SpreeDelhivery::ShippingSpecification
+            scope = SpreeDelhivery::ShippingSpecification
                     .for_store(current_store)
                     .includes(:package_type, :revisions)
-                    .order(:code)
+
+            if params[:q].present?
+              q = "%#{ActiveRecord::Base.sanitize_sql_like(params[:q].to_s.strip)}%"
+              scope = scope.where('code ILIKE ? OR name ILIKE ?', q, q)
+            end
+
+            if params[:active].present?
+              scope = scope.where(active: ActiveModel::Type::Boolean.new.cast(params[:active]))
+            end
+            scope = scope.where(packaging_type: params[:packaging_type].to_s.downcase) if params[:packaging_type].present?
+            scope = scope.where(measurement_basis: params[:measurement_basis].to_s) if params[:measurement_basis].present?
+
+            sort_col = SORTABLE_SPEC_COLUMNS.include?(params[:sort_by].to_s) ? params[:sort_by].to_s : 'code'
+            sort_dir = params[:sort_dir].to_s.downcase == 'desc' ? 'DESC' : 'ASC'
+            scope = scope.order(Arel.sql("#{sort_col} #{sort_dir}"))
+
+            page = (params[:page].presence || 1).to_i.clamp(1, 10_000)
+            per_page = (params[:per_page].presence || 25).to_i.clamp(1, 200)
+            total_count = scope.count
+            specs = scope.offset((page - 1) * per_page).limit(per_page)
+
+            spec_ids = specs.map(&:id)
+            rules_counts = SpreeDelhivery::PackagingRule.where(shipping_specification_id: spec_ids).group(:shipping_specification_id).count
+            overrides_counts = SpreeDelhivery::VariantPackagingOverride.where(shipping_specification_id: spec_ids).group(:shipping_specification_id).count
 
             rules = SpreeDelhivery::PackagingRule
                     .for_store(current_store)
@@ -27,38 +51,159 @@ module Spree
             product_types = Spree::ProductType.where(store_id: [nil, current_store.id]).order(:name)
 
             render json: {
-              specifications: specs.map { |s| serialize_spec(s) },
+              specifications: specs.map do |s|
+                serialize_spec(s, rules_count: rules_counts[s.id] || 0, overrides_count: overrides_counts[s.id] || 0)
+              end,
+              meta: {
+                page: page,
+                per_page: per_page,
+                total_count: total_count,
+                total_pages: (total_count.to_f / per_page).ceil
+              },
               rules: rules.map { |r| serialize_rule(r) },
               package_types: package_types.map { |pt| serialize_package_type(pt) },
               product_types: product_types.map { |pt| { id: pt.id, name: pt.name } }
             }
           end
 
+          def show_specification
+            spec = SpreeDelhivery::ShippingSpecification.for_store(current_store).includes(:package_type, :revisions).find(params[:id])
+            rules_count = spec.packaging_rules.count
+            overrides_count = spec.variant_overrides.count
+            revisions = spec.revisions.order(version: :desc).limit(50).map do |rev|
+              {
+                id: rev.id,
+                version: rev.version,
+                snapshot: rev.snapshot,
+                changed_by: rev.changed_by,
+                change_reason: rev.change_reason,
+                created_at: rev.created_at&.iso8601
+              }
+            end
+
+            render json: {
+              specification: serialize_spec(spec, rules_count: rules_count, overrides_count: overrides_count),
+              revisions: revisions
+            }
+          end
+
           def create_specification
-            spec = SpreeDelhivery::ShippingSpecification.new(specification_params.merge(store_id: current_store.id))
+            attrs = normalized_specification_attributes.merge(store_id: current_store.id)
+            spec = SpreeDelhivery::ShippingSpecification.new(attrs)
             if spec.save
               render json: { specification: serialize_spec(spec) }, status: :created
             else
               render json: { error: spec.errors.full_messages.join(', '), errors: spec.errors.full_messages }, status: :unprocessable_entity
             end
+          rescue SpreeDelhivery::Error => e
+            render json: { error: e.message }, status: :unprocessable_entity
           end
 
           def update_specification
             spec = SpreeDelhivery::ShippingSpecification.for_store(current_store).find(params[:id])
-            if spec.update(specification_params)
+            if spec.update(normalized_specification_attributes)
               render json: { specification: serialize_spec(spec.reload) }
             else
               render json: { error: spec.errors.full_messages.join(', '), errors: spec.errors.full_messages }, status: :unprocessable_entity
             end
+          rescue SpreeDelhivery::Error => e
+            render json: { error: e.message }, status: :unprocessable_entity
+          end
+
+          def duplicate_specification
+            source = SpreeDelhivery::ShippingSpecification.for_store(current_store).find(params[:id])
+            base_code = "#{source.code}-COPY"
+            candidate_code = base_code
+            suffix = 2
+            while SpreeDelhivery::ShippingSpecification.for_store(current_store).exists?(code: candidate_code)
+              candidate_code = "#{base_code}-#{suffix}"
+              suffix += 1
+            end
+
+            copy = source.dup
+            copy.code = candidate_code
+            copy.name = "#{source.name} (Copy)"
+            copy.version = 1
+            copy.metadata = { 'change_reason' => "duplicated_from:#{source.code}" }
+            copy.save!
+
+            render json: { specification: serialize_spec(copy) }, status: :created
           end
 
           def destroy_specification
             spec = SpreeDelhivery::ShippingSpecification.for_store(current_store).find(params[:id])
+            rules_count = spec.packaging_rules.count
+            overrides_count = spec.variant_overrides.count
+
+            if (rules_count + overrides_count).positive?
+              reassign_id = params[:reassign_to_specification_id].presence
+              if reassign_id.blank?
+                return render json: {
+                  error: "Specification '#{spec.code}' is referenced by #{rules_count} rule(s) and #{overrides_count} variant override(s). Select a replacement specification to reassign before deleting.",
+                  rules_count: rules_count,
+                  overrides_count: overrides_count
+                }, status: :unprocessable_entity
+              end
+
+              replacement = SpreeDelhivery::ShippingSpecification.for_store(current_store).find(reassign_id)
+              if replacement.id == spec.id
+                return render json: { error: 'Replacement specification must be different from the deleted specification.' }, status: :unprocessable_entity
+              end
+
+              ActiveRecord::Base.transaction do
+                spec.packaging_rules.update_all(shipping_specification_id: replacement.id, updated_at: Time.current)
+                spec.variant_overrides.update_all(shipping_specification_id: replacement.id, updated_at: Time.current)
+                spec.destroy!
+              end
+              return render json: { deleted: true, reassigned_to_specification_id: replacement.id }
+            end
+
             if spec.destroy
               render json: { deleted: true }
             else
               render json: { error: spec.errors.full_messages.join(', ') }, status: :unprocessable_entity
             end
+          end
+
+          def builder_context
+            product_types = Spree::ProductType.where(store_id: [nil, current_store.id]).order(:name)
+            products_scope = Spree::Product.where(store_id: current_store.id, deleted_at: nil).order(:name)
+            if params[:q].present?
+              q = "%#{ActiveRecord::Base.sanitize_sql_like(params[:q].to_s.strip)}%"
+              products_scope = products_scope.where('name ILIKE ? OR slug ILIKE ?', q, q)
+            end
+            products = products_scope.limit(100)
+
+            option_types = if defined?(Spree::OptionType)
+                             store_ot_ids = Spree::OptionValue
+                                            .joins(variants: :product)
+                                            .where(spree_products: { store_id: current_store.id, deleted_at: nil })
+                                            .distinct
+                                            .pluck(:option_type_id)
+                             Spree::OptionType.where(id: store_ot_ids).includes(:option_values).order(:position, :name).map do |ot|
+                               {
+                                 id: ot.id,
+                                 name: ot.name,
+                                 presentation: ot.presentation.presence || ot.name,
+                                 values: ot.option_values.order(:position, :name).map do |ov|
+                                   { id: ov.id, name: ov.name, presentation: ov.presentation.presence || ov.name }
+                                 end
+                               }
+                             end
+                           else
+                             []
+                           end
+
+            package_types = Spree::PackageType.where(store_id: [nil, current_store.id]).order(:name)
+            specs = SpreeDelhivery::ShippingSpecification.for_store(current_store).active.order(:code)
+
+            render json: {
+              product_types: product_types.map { |pt| { id: pt.id, name: pt.name } },
+              products: products.map { |p| { id: p.id, name: p.name, slug: p.slug, product_type_id: p.product_type_id } },
+              option_types: option_types,
+              package_types: package_types.map { |pt| serialize_package_type(pt) },
+              specifications: specs.map { |s| { id: s.id, code: s.code, name: s.name, version: s.version, packaging_type: s.packaging_type } }
+            }
           end
 
           def create_rule
@@ -96,13 +241,13 @@ module Spree
 
           def coverage_grouped
             resolver = SpreeDelhivery::Packaging::SpecificationResolver.new(store: current_store)
-            data = resolver.grouped_coverage(
-              product_type_id: params[:product_type_id].presence,
-              construction: params[:construction].presence,
-              size: params[:size].presence,
-              status: params[:status].presence,
-              search: params[:search].presence
-            )
+            data = resolver.grouped_coverage(coverage_filter_params)
+            render json: data
+          end
+
+          def coverage_variants
+            resolver = SpreeDelhivery::Packaging::SpecificationResolver.new(store: current_store)
+            data = resolver.variants_coverage(coverage_filter_params)
             render json: data
           end
 
@@ -137,6 +282,40 @@ module Spree
             render json: { assigned_count: assigned, shipping_specification_id: spec.id, version: spec.version }
           end
 
+          def bulk_action
+            action_type = params.require(:action_type).to_s
+            variant_ids = Array(params[:variant_ids]).map(&:to_i).uniq.reject(&:zero?)
+            return render json: { error: 'variant_ids cannot be empty' }, status: :unprocessable_entity if variant_ids.empty?
+
+            variants = Spree::Variant.joins(:product)
+                                     .where(spree_products: { store_id: current_store.id })
+                                     .where(id: variant_ids)
+            affected = 0
+
+            ActiveRecord::Base.transaction do
+              case action_type
+              when 'assign_spec'
+                spec = SpreeDelhivery::ShippingSpecification.for_store(current_store).find(params.require(:shipping_specification_id))
+                locked = ActiveModel::Type::Boolean.new.cast(params[:locked]) || false
+                variants.find_each do |v|
+                  ov = SpreeDelhivery::VariantPackagingOverride.find_or_initialize_by(store_id: current_store.id, variant_id: v.id)
+                  ov.assign_attributes(resolution_mode: 'specification', shipping_specification: spec, locked: locked, reason: params[:reason].presence || 'bulk_action')
+                  ov.save!
+                  affected += 1
+                end
+              when 'remove_override'
+                affected = SpreeDelhivery::VariantPackagingOverride.for_store(current_store).where(variant_id: variants.select(:id)).delete_all
+              when 'lock', 'unlock'
+                lock_val = (action_type == 'lock')
+                affected = SpreeDelhivery::VariantPackagingOverride.for_store(current_store).where(variant_id: variants.select(:id)).update_all(locked: lock_val, updated_at: Time.current)
+              else
+                return render json: { error: "Unsupported action_type '#{action_type}'" }, status: :unprocessable_entity
+              end
+            end
+
+            render json: { action_type: action_type, affected_count: affected }
+          end
+
           def export_portable
             svc = SpreeDelhivery::Packaging::PortablePackagingService.new(store: current_store)
             format_type = params[:format_type].to_s.downcase == 'csv' ? 'csv' : 'json'
@@ -150,18 +329,32 @@ module Spree
             end
           end
 
+          def export_template
+            svc = SpreeDelhivery::Packaging::PortablePackagingService.new(store: current_store)
+            format_type = params[:format_type].to_s.downcase == 'csv' ? 'csv' : 'json'
+
+            if format_type == 'csv'
+              send_data svc.blank_template_csv,
+                        filename: 'delhivery-shipping-specifications-template.csv',
+                        type: 'text/csv; charset=utf-8'
+            else
+              render json: svc.blank_template_json
+            end
+          end
+
           def import_portable
             dry_run_val, valid_bool = parse_dry_run_param
             unless valid_bool
               return render json: { error: 'Invalid dry_run parameter. Use true or false.' }, status: :unprocessable_entity
             end
 
+            conflict_policy = params[:conflict_policy].presence || 'overwrite'
             svc = SpreeDelhivery::Packaging::PortablePackagingService.new(store: current_store)
             result = if params[:csv].present?
-                       svc.import_csv(csv_text: params[:csv].to_s, dry_run: dry_run_val)
+                       svc.import_csv(csv_text: params[:csv].to_s, dry_run: dry_run_val, conflict_policy: conflict_policy)
                      else
                        payload = params[:payload].is_a?(ActionController::Parameters) ? params[:payload].to_unsafe_h : params[:payload]
-                       svc.import_json(payload: payload, dry_run: dry_run_val)
+                       svc.import_json(payload: payload, dry_run: dry_run_val, conflict_policy: conflict_policy)
                      end
 
             status_code = result[:errors].any? ? :unprocessable_entity : :ok
@@ -174,7 +367,7 @@ module Spree
 
           def read_actions
             base = Spree::Api::V3::ScopedAuthorization::READ_ACTIONS +
-                   %w[specifications impact_preview coverage_grouped export_portable]
+                   %w[specifications show_specification builder_context impact_preview coverage_grouped coverage_variants export_portable export_template]
             if action_name == 'import_portable'
               dry_run_val, valid = parse_dry_run_param
               base += ['import_portable'] if valid && dry_run_val
@@ -199,13 +392,72 @@ module Spree
             [true, false]
           end
 
-          def specification_params
-            params.require(:specification).permit(
+          def coverage_filter_params
+            {
+              product_type_id: params[:product_type_id].presence,
+              product_id: params[:product_id].presence,
+              specification_id: params[:specification_id].presence,
+              measurement_status: params[:measurement_status].presence,
+              readiness_status: params[:readiness_status].presence,
+              assignment_source: params[:assignment_source].presence,
+              conflict_only: params[:conflict_only].presence,
+              locked_only: params[:locked_only].presence,
+              anomaly_only: params[:anomaly_only].presence,
+              option_type: params[:option_type].presence,
+              option_value: params[:option_value].presence,
+              group_by_option_type: params[:group_by_option_type].presence,
+              secondary_option_type: params[:secondary_option_type].presence,
+              status: params[:status].presence,
+              search: params[:search].presence,
+              page: params[:page].presence,
+              per_page: params[:per_page].presence
+            }
+          end
+
+          def normalized_specification_attributes
+            raw = params.require(:specification).permit(
               :code, :name, :active, :packaging_type, :package_type_id,
               :packed_length_cm, :packed_breadth_cm, :packed_height_cm, :packed_weight_grams,
               :tare_weight_grams, :protective_length_cm, :protective_breadth_cm, :protective_height_cm,
-              :units_per_parcel, :measurement_basis, :notes
-            )
+              :units_per_parcel, :measurement_basis, :notes,
+              :length, :width, :height, :dimensions_unit,
+              :packed_weight, :weight_unit, :empty_packaging_weight
+            ).to_h
+
+            dim_unit = raw.delete('dimensions_unit').presence || 'cm'
+            w_unit = raw.delete('weight_unit').presence || 'g'
+
+            if raw.key?('length') && raw['length'].present?
+              raw['packed_length_cm'] = SpreeDelhivery::Packaging::MeasurementConverter.to_centimeters!(raw.delete('length'), unit: dim_unit)
+            else
+              raw.delete('length')
+            end
+
+            if raw.key?('width') && raw['width'].present?
+              raw['packed_breadth_cm'] = SpreeDelhivery::Packaging::MeasurementConverter.to_centimeters!(raw.delete('width'), unit: dim_unit)
+            else
+              raw.delete('width')
+            end
+
+            if raw.key?('height') && raw['height'].present?
+              raw['packed_height_cm'] = SpreeDelhivery::Packaging::MeasurementConverter.to_centimeters!(raw.delete('height'), unit: dim_unit)
+            else
+              raw.delete('height')
+            end
+
+            if raw.key?('packed_weight') && raw['packed_weight'].present?
+              raw['packed_weight_grams'] = SpreeDelhivery::Packaging::MeasurementConverter.to_grams!(raw.delete('packed_weight'), unit: w_unit)
+            else
+              raw.delete('packed_weight')
+            end
+
+            if raw.key?('empty_packaging_weight') && raw['empty_packaging_weight'].present?
+              raw['tare_weight_grams'] = SpreeDelhivery::Packaging::MeasurementConverter.to_grams!(raw.delete('empty_packaging_weight'), unit: w_unit)
+            else
+              raw.delete('empty_packaging_weight')
+            end
+
+            raw
           end
 
           def rule_params
@@ -218,7 +470,7 @@ module Spree
             )
           end
 
-          def serialize_spec(s)
+          def serialize_spec(s, rules_count: nil, overrides_count: nil)
             {
               id: s.id,
               code: s.code,
@@ -241,6 +493,8 @@ module Spree
               volumetric_weight_grams: s.volumetric_weight_grams.round(2).to_s('F'),
               chargeable_weight_grams: s.chargeable_weight_grams,
               revisions_count: s.revisions.size,
+              rules_count: rules_count.nil? ? s.packaging_rules.count : rules_count,
+              overrides_count: overrides_count.nil? ? s.variant_overrides.count : overrides_count,
               notes: s.notes,
               updated_at: s.updated_at&.iso8601
             }

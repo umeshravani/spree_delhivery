@@ -14,6 +14,12 @@ export interface DelhiveryProfileInfo {
 
 export interface DelhiveryMetadataResponse {
   connected: boolean
+  environment?: 'production' | 'staging'
+  last_connection_check_at?: string | null
+  last_connection_ok?: boolean | null
+  last_quote_verified_at?: string | null
+  last_quote_ok?: boolean | null
+  recent_diagnostics_count?: number
   error?: string
   clients: string[]
   pickup_locations: string[]
@@ -68,8 +74,14 @@ export interface DelhiveryPackagingVariant {
 
 export interface DelhiveryMeasurementCoverageResponse {
   total_variants: number
+  eligible_variants?: number
   missing_weight_count: number
   missing_dimensions_count: number
+  measurement_coverage_count?: number
+  verified_packaging_count?: number
+  bare_product_count?: number
+  estimated_packaging_count?: number
+  unresolved_count?: number
   complete_count: number
   readiness_breakdown: Record<string, number>
   stock_locations_missing_pin: Array<{ id: number; name: string }>
@@ -377,15 +389,39 @@ export interface DelhiveryPackagingSpecsResponse {
     default?: boolean
   }>
   product_types: Array<{ id: number; name: string }>
+  meta?: {
+    page: number
+    per_page: number
+    total_count: number
+    total_pages: number
+  }
+}
+
+export interface DelhiveryBuilderContextResponse {
+  product_types: Array<{ id: number; name: string }>
+  products: Array<{ id: number; name: string; slug: string; product_type_id?: number | null }>
+  option_types: Array<{
+    id: number
+    name: string
+    presentation: string
+    values: Array<{ id: number; name: string; presentation: string }>
+  }>
+  package_types: DelhiveryPackagingSpecsResponse['package_types']
+  specifications: Array<{ id: number; code: string; name: string; version: number; packaging_type: string }>
 }
 
 export interface DelhiveryRuleImpactPreview {
   total_variants_scanned: number
+  matched_products_count: number
+  matched_variants_count: number
   matched_count: number
   newly_covered_count: number
   reassigned_count: number
+  unaffected_count: number
+  excluded_digital_count: number
   locked_override_skipped_count: number
   conflict_count: number
+  missing_measurements_count: number
   sample_matches: Array<{
     variant_id: number
     sku: string
@@ -405,28 +441,113 @@ export interface DelhiveryGroupedCoverageResponse {
     overridden: number
     conflict: number
     digital_excluded: number
+    anomaly?: number
   }
   groups: Array<{
     group_key: string
-    construction: string
-    size: string
+    primary_label: string
+    secondary_label: string
     variant_count: number
     ready_count: number
     bare_only_count: number
     missing_count: number
     overridden_count: number
     conflict_count: number
+    anomaly_count?: number
     specification_codes: string[]
     sample_variant_ids: number[]
     sample_skus: string[]
   }>
+  meta?: {
+    page: number
+    per_page: number
+    total_count: number
+    total_pages: number
+  }
 }
 
-export function useDelhiveryPackagingSpecs() {
+export interface DelhiveryVariantsCoverageResponse {
+  totals: Record<string, number>
+  variants: Array<{
+    id: number
+    sku: string | null
+    product_id: number
+    product_name: string | null
+    product_type_name: string | null
+    options_text: string
+    weight: number | null
+    weight_unit: string
+    depth: number | null
+    width: number | null
+    height: number | null
+    dimensions_unit: string
+    readiness_bucket: string
+    assignment_source: string
+    specification_id: number | null
+    specification_code: string | null
+    specification_version: number | null
+    rule_id: number | null
+    rule_name: string | null
+    locked: boolean
+    conflict: boolean
+    anomalies: string[]
+  }>
+  meta: {
+    page: number
+    per_page: number
+    total_count: number
+    total_pages: number
+  }
+}
+
+export function useDelhiveryPackagingSpecs(params?: {
+  q?: string
+  active?: string
+  packaging_type?: string
+  measurement_basis?: string
+  sort_by?: string
+  sort_dir?: string
+  page?: number
+  per_page?: number
+}) {
   const buildKey = useResourceKeyBuilder()
   return useQuery({
-    queryKey: buildKey('delhivery', 'packaging-specs'),
-    queryFn: () => adminClient.request<DelhiveryPackagingSpecsResponse>('GET', '/delhivery/packaging/specifications'),
+    queryKey: [...buildKey('delhivery', 'packaging-specs'), params ?? {}],
+    queryFn: () =>
+      adminClient.request<DelhiveryPackagingSpecsResponse>('GET', '/delhivery/packaging/specifications', {
+        params,
+      }),
+  })
+}
+
+export function useDelhiverySpecDetail(id: number | null) {
+  const buildKey = useResourceKeyBuilder()
+  return useQuery({
+    queryKey: [...buildKey('delhivery', 'packaging-spec-detail'), id],
+    enabled: Boolean(id),
+    queryFn: () =>
+      adminClient.request<{
+        specification: DelhiveryShippingSpecification & { rules_count?: number; overrides_count?: number }
+        revisions: Array<{
+          id: number
+          version: number
+          snapshot: Record<string, unknown>
+          changed_by?: string | null
+          change_reason?: string | null
+          created_at?: string | null
+        }>
+      }>('GET', `/delhivery/packaging/specifications/${id}`),
+  })
+}
+
+export function useDelhiveryBuilderContext(q?: string) {
+  const buildKey = useResourceKeyBuilder()
+  return useQuery({
+    queryKey: [...buildKey('delhivery', 'builder-context'), q ?? ''],
+    queryFn: () =>
+      adminClient.request<DelhiveryBuilderContextResponse>('GET', '/delhivery/packaging/builder_context', {
+        params: q ? { q } : undefined,
+      }),
   })
 }
 
@@ -441,6 +562,50 @@ export function useCreateDelhiverySpecification() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'packaging-specs') })
       queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'grouped-coverage') })
+    },
+  })
+}
+
+export function useUpdateDelhiverySpecification() {
+  const queryClient = useQueryClient()
+  const buildKey = useResourceKeyBuilder()
+  return useMutation({
+    mutationFn: ({ id, specification }: { id: number; specification: Record<string, unknown> }) =>
+      adminClient.request<{ specification: DelhiveryShippingSpecification }>('PATCH', `/delhivery/packaging/specifications/${id}`, {
+        body: { specification },
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'packaging-specs') })
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'grouped-coverage') })
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'variants-coverage') })
+    },
+  })
+}
+
+export function useDuplicateDelhiverySpecification() {
+  const queryClient = useQueryClient()
+  const buildKey = useResourceKeyBuilder()
+  return useMutation({
+    mutationFn: (id: number) =>
+      adminClient.request<{ specification: DelhiveryShippingSpecification }>('POST', `/delhivery/packaging/specifications/${id}/duplicate`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'packaging-specs') })
+    },
+  })
+}
+
+export function useDeleteDelhiverySpecification() {
+  const queryClient = useQueryClient()
+  const buildKey = useResourceKeyBuilder()
+  return useMutation({
+    mutationFn: ({ id, reassign_to_specification_id }: { id: number; reassign_to_specification_id?: number }) =>
+      adminClient.request<{ deleted: boolean }>('DELETE', `/delhivery/packaging/specifications/${id}`, {
+        params: reassign_to_specification_id ? { reassign_to_specification_id } : undefined,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'packaging-specs') })
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'grouped-coverage') })
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'variants-coverage') })
     },
   })
 }
@@ -483,10 +648,20 @@ export function usePreviewDelhiveryRuleImpact() {
 
 export function useDelhiveryGroupedCoverage(params: {
   product_type_id?: string
-  construction?: string
-  size?: string
+  product_id?: string
+  specification_id?: string
+  measurement_status?: string
+  readiness_status?: string
+  assignment_source?: string
+  conflict_only?: boolean
+  locked_only?: boolean
+  anomaly_only?: boolean
+  group_by_option_type?: string
+  secondary_option_type?: string
   status?: string
   search?: string
+  page?: number
+  per_page?: number
 }) {
   const buildKey = useResourceKeyBuilder()
   return useQuery({
@@ -495,6 +670,50 @@ export function useDelhiveryGroupedCoverage(params: {
       adminClient.request<DelhiveryGroupedCoverageResponse>('GET', '/delhivery/packaging/coverage_grouped', {
         params,
       }),
+  })
+}
+
+export function useDelhiveryVariantsCoverage(params: {
+  product_type_id?: string
+  product_id?: string
+  specification_id?: string
+  measurement_status?: string
+  readiness_status?: string
+  assignment_source?: string
+  conflict_only?: boolean
+  locked_only?: boolean
+  anomaly_only?: boolean
+  status?: string
+  search?: string
+  page?: number
+  per_page?: number
+}) {
+  const buildKey = useResourceKeyBuilder()
+  return useQuery({
+    queryKey: [...buildKey('delhivery', 'variants-coverage'), params],
+    queryFn: () =>
+      adminClient.request<DelhiveryVariantsCoverageResponse>('GET', '/delhivery/packaging/coverage_variants', {
+        params,
+      }),
+  })
+}
+
+export function useBulkActionDelhiveryPackaging() {
+  const queryClient = useQueryClient()
+  const buildKey = useResourceKeyBuilder()
+  return useMutation({
+    mutationFn: (payload: {
+      action_type: 'assign_spec' | 'remove_override' | 'lock' | 'unlock'
+      variant_ids: number[]
+      shipping_specification_id?: number
+      locked?: boolean
+      reason?: string
+    }) => adminClient.request<{ action_type: string; affected_count: number }>('POST', '/delhivery/packaging/bulk_action', { body: payload }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'grouped-coverage') })
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'variants-coverage') })
+      queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'measurement-coverage') })
+    },
   })
 }
 
@@ -519,15 +738,21 @@ export function useImportDelhiveryPortablePackaging() {
   const queryClient = useQueryClient()
   const buildKey = useResourceKeyBuilder()
   return useMutation({
-    mutationFn: (payload: { dry_run: boolean; payload?: unknown; csv?: string }) =>
+    mutationFn: (payload: { dry_run: boolean; conflict_policy?: string; payload?: unknown; csv?: string }) =>
       adminClient.request<{
         dry_run: boolean
         schema_version: string
+        conflict_policy?: string
         specifications_created: number
         specifications_updated: number
+        specifications_skipped?: number
         rules_created: number
         rules_updated: number
-        errors: string[]
+        rules_skipped?: number
+        overrides_created?: number
+        overrides_updated?: number
+        overrides_skipped?: number
+        errors: Array<string | { entity?: string; index?: number; field?: string; message?: string }>
       }>('POST', '/delhivery/packaging/import_portable', {
         body: payload,
       }),
@@ -535,6 +760,7 @@ export function useImportDelhiveryPortablePackaging() {
       if (!vars.dry_run) {
         queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'packaging-specs') })
         queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'grouped-coverage') })
+        queryClient.invalidateQueries({ queryKey: buildKey('delhivery', 'variants-coverage') })
       }
     },
   })

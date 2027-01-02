@@ -206,7 +206,7 @@ module Spree
               state_name = 'Delhi'
               state_code = 'DL'
             when '50'
-              city_name = (pincode == '505001' ? 'Karimnagar' : 'Hyderabad')
+              city_name = 'Hyderabad'
               state_name = 'Telangana'
               state_code = 'TS'
             when '24'
@@ -343,7 +343,7 @@ module Spree
             elsif %w[3 4 8].include?(dest_zone)
               4 # West / Central / East: 4 business days
             else
-              5 # South / Distant / NE (e.g. 505001 Telangana -> 5 business days)
+              5 # South / Distant / NE: 5 business days
             end
           end
         end

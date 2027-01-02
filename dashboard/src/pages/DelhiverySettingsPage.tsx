@@ -10,7 +10,7 @@ import {
   TabsList,
   TabsTrigger,
 } from '@spree/dashboard-ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { AdvancedSection } from '../components/AdvancedSection'
 import { CodPricingSection } from '../components/CodPricingSection'
 import { ConnectionSection } from '../components/ConnectionSection'
@@ -29,11 +29,13 @@ import {
 
 export function DelhiverySettingsPage() {
   const [activeTab, setActiveTab] = useState('overview')
+  const [packagingSubTab, setPackagingSubTab] = useState<'specs' | 'library' | 'rules' | 'coverage'>('specs')
   const [packagingFilter, setPackagingFilter] = useState('all')
   const [packagingSearch, setPackagingSearch] = useState('')
   const [profileMessage, setProfileMessage] = useState<string | null>(null)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [pendingTab, setPendingTab] = useState<string | null>(null)
 
   const integrationQuery = useDelhiveryIntegration()
   const integration = integrationQuery.data ?? null
@@ -48,6 +50,21 @@ export function DelhiverySettingsPage() {
     }
   }, [integration])
 
+  const isDirty = useMemo(() => {
+    if (!integration) {
+      return active || Object.values(preferences).some((v) => v !== '' && v !== null && v !== undefined && v !== false)
+    }
+    if (Boolean(integration.active) !== active) return true
+    const orig = (integration.preferences ?? {}) as Record<string, unknown>
+    const allKeys = new Set([...Object.keys(orig), ...Object.keys(preferences)])
+    for (const k of allKeys) {
+      if (JSON.stringify(orig[k] ?? null) !== JSON.stringify(preferences[k] ?? null)) {
+        return true
+      }
+    }
+    return false
+  }, [integration, active, preferences])
+
   const metadataQuery = useDelhiveryMetadata(!integrationQuery.isLoading)
   const coverageQuery = useDelhiveryMeasurementCoverage(packagingFilter, packagingSearch)
   const diagnosticsQuery = useDelhiveryDiagnostics()
@@ -57,7 +74,36 @@ export function DelhiverySettingsPage() {
   const ensureMutation = useEnsureDelhiveryProfiles()
 
   function handlePrefChange(key: string, value: unknown) {
+    setSaveMessage(null)
     setPreferences((prev) => ({ ...prev, [key]: value }))
+  }
+
+  function handleDiscardChanges() {
+    if (integration) {
+      setActive(Boolean(integration.active))
+      setPreferences({ ...(integration.preferences as Record<string, unknown>) })
+    } else {
+      setActive(false)
+      setPreferences({})
+    }
+    setPendingTab(null)
+    setSaveError(null)
+  }
+
+  function handleTabChange(nextTab: string) {
+    const settingsTabs = new Set(['connection', 'shipping', 'cod', 'advanced'])
+    if (isDirty && settingsTabs.has(activeTab) && nextTab !== activeTab) {
+      setPendingTab(nextTab)
+      return
+    }
+    setPendingTab(null)
+    setActiveTab(nextTab)
+  }
+
+  function handleNavigateToCoverage(filterValue: string) {
+    setPackagingFilter(filterValue)
+    setPackagingSubTab('coverage')
+    setActiveTab('packaging')
   }
 
   async function handleSave() {
@@ -69,7 +115,11 @@ export function DelhiverySettingsPage() {
         active,
         preferences,
       })
-      setSaveMessage('Delhivery settings saved successfully.')
+      setSaveMessage('Delhivery settings saved.')
+      if (pendingTab) {
+        setActiveTab(pendingTab)
+        setPendingTab(null)
+      }
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to save Delhivery settings.')
     }
@@ -96,17 +146,52 @@ export function DelhiverySettingsPage() {
     )
   }
 
+  const showSaveAction = isDirty && activeTab !== 'packaging'
+
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="Delhivery Shipping & COD"
-        description="Configure Delhivery One credentials, Surface/Express shipping rates, COD pricing, packaging profiles, and live carrier rate previews."
+        title="Delhivery"
+        description="Carrier connection, Surface & Express rates, COD pricing, reusable shipping specifications, and diagnostics."
         actions={
-          <Button type="button" disabled={saveMutation.isPending} onClick={handleSave}>
-            {saveMutation.isPending ? 'Saving...' : 'Save Settings'}
-          </Button>
+          showSaveAction ? (
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={handleDiscardChanges}>
+                Discard
+              </Button>
+              <Button type="button" size="sm" disabled={saveMutation.isPending} onClick={handleSave}>
+                {saveMutation.isPending ? 'Saving...' : 'Save Settings'}
+              </Button>
+            </div>
+          ) : undefined
         }
       />
+
+      {pendingTab && isDirty && (
+        <Alert>
+          <AlertTitle>Unsaved Settings Changes</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>You have unsaved integration changes. Save or discard before switching sections.</span>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const dest = pendingTab
+                  handleDiscardChanges()
+                  setActiveTab(dest)
+                }}
+              >
+                Discard &amp; Switch
+              </Button>
+              <Button type="button" size="sm" disabled={saveMutation.isPending} onClick={handleSave}>
+                Save &amp; Switch
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {saveError && (
         <Alert variant="destructive">
@@ -122,14 +207,14 @@ export function DelhiverySettingsPage() {
         </Alert>
       )}
 
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-col gap-6">
+      <Tabs value={activeTab} onValueChange={handleTabChange} className="flex flex-col gap-6">
         <TabsList className="flex flex-wrap justify-start">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="connection">Connection</TabsTrigger>
-          <TabsTrigger value="shipping">Shipping & Rates</TabsTrigger>
+          <TabsTrigger value="shipping">Shipping &amp; Rates</TabsTrigger>
           <TabsTrigger value="cod">COD Pricing</TabsTrigger>
-          <TabsTrigger value="packaging">Packaging Profiles</TabsTrigger>
-          <TabsTrigger value="advanced">Advanced</TabsTrigger>
+          <TabsTrigger value="packaging">Packaging</TabsTrigger>
+          <TabsTrigger value="advanced">Diagnostics &amp; Advanced</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview">
@@ -137,13 +222,15 @@ export function DelhiverySettingsPage() {
             configured={Boolean(integration)}
             active={active}
             testMode={Boolean(preferences.test_mode)}
+            preferences={preferences}
             metadata={metadataQuery.data}
             coverage={coverageQuery.data}
             diagnostics={diagnosticsQuery.data}
             ensuringProfiles={ensureMutation.isPending}
             profileMessage={profileMessage}
             onEnsureProfiles={handleEnsureProfiles}
-            onNavigateTab={setActiveTab}
+            onNavigateTab={handleTabChange}
+            onNavigateToCoverage={handleNavigateToCoverage}
           />
         </TabsContent>
 
@@ -155,7 +242,10 @@ export function DelhiverySettingsPage() {
             metadata={metadataQuery.data}
             testing={testMutation.isPending}
             testResult={testMutation.data}
-            onActiveChange={setActive}
+            onActiveChange={(val) => {
+              setSaveMessage(null)
+              setActive(val)
+            }}
             onPrefChange={handlePrefChange}
             onTestConnection={() => {
               if (integration) testMutation.mutate(integration.id)
@@ -182,6 +272,8 @@ export function DelhiverySettingsPage() {
             coverage={coverageQuery.data}
             filter={packagingFilter}
             searchQuery={packagingSearch}
+            activeSubTab={packagingSubTab}
+            onSubTabChange={setPackagingSubTab}
             onFilterChange={setPackagingFilter}
             onSearchChange={setPackagingSearch}
           />

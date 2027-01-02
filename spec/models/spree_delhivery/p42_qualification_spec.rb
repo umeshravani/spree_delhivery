@@ -50,7 +50,15 @@ RSpec.describe SpreeDelhivery::LiveQuoteVerifier do
       cod_pricing_calculator: cod_calc
     )
 
-    report = described_class.new(integration: integration).verify
+    report = described_class.new(integration: integration).verify(
+      origin_pin: '505001',
+      destination_pin: '421311',
+      actual_weight_grams: 3800,
+      length_cm: 126,
+      breadth_cm: 66,
+      height_cm: 7,
+      cod_order_amount: 5942.36
+    )
 
     expect(report[:origin_serviceable]).to be(true)
     expect(report[:destination_serviceable]).to be(true)

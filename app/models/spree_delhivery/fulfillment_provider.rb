@@ -185,7 +185,7 @@ module SpreeDelhivery
 
       # Warehouse / Pickup Location Resolution:
       # When the store uses a generic default warehouse (e.g. "Shop location") alongside a configured
-      # Delhivery Pickup Location in Integration settings (e.g. "Artolika HUB"), prefer the master
+      # Delhivery Pickup Location in Integration settings, prefer the master
       # pickup location unless this fulfillment ships from a custom / seller-specific stock location.
       preferred_pickup = integration.respond_to?(:preferred_pickup_location_name) ? integration.preferred_pickup_location_name.to_s.strip.presence : nil
       seller_location = stock_location.respond_to?(:seller_id) && stock_location.seller_id.present?

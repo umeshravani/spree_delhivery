@@ -50,24 +50,32 @@ export function RateCalculatorCard({
   const defaultLoc = stockLocations.find((l) => l.default) ?? stockLocations[0]
   const [selectedLocId, setSelectedLocId] = useState<string>(defaultLoc ? String(defaultLoc.id) : '')
   const selectedLoc = stockLocations.find((l) => String(l.id) === selectedLocId)
-  const [originPin, setOriginPin] = useState<string>(defaultLoc?.zipcode ?? '505001')
-  const [destinationPin, setDestinationPin] = useState<string>('421311')
+  const [originPin, setOriginPin] = useState<string>(defaultLoc?.zipcode ?? '')
+  const [destinationPin, setDestinationPin] = useState<string>('')
   const [inputMode, setInputMode] = useState<'manual' | 'variant'>('manual')
+  const [variantSearch, setVariantSearch] = useState<string>('')
   const [variantId, setVariantId] = useState<string>('')
   const [variantQty, setVariantQty] = useState<string>('1')
   const [paymentType, setPaymentType] = useState<'Pre-paid' | 'COD'>('Pre-paid')
-  const [codAmount, setCodAmount] = useState<string>('5942.36')
+  const [codAmount, setCodAmount] = useState<string>('')
   const [parcels, setParcels] = useState<ManualParcel[]>([
     {
-      weight: '3800',
+      weight: '',
       weight_unit: 'g',
-      length: '126',
-      breadth: '66',
-      height: '7',
+      length: '',
+      breadth: '',
+      height: '',
       dimensions_unit: 'cm',
       quantity: '1',
     },
   ])
+
+  const filteredVariants = variantSearch.trim()
+    ? variants.filter((v) => {
+        const hay = `${v.product_name ?? ''} ${v.sku ?? ''} ${v.options_text ?? ''}`.toLowerCase()
+        return hay.includes(variantSearch.trim().toLowerCase())
+      })
+    : variants
 
   const ratePreview = useDelhiveryRatePreview()
 
@@ -156,7 +164,7 @@ export function RateCalculatorCard({
               id="calc-origin-pin"
               value={originPin}
               onChange={(e) => setOriginPin(e.target.value)}
-              placeholder="505001"
+              placeholder="e.g. 110001"
             />
           </div>
 
@@ -166,7 +174,7 @@ export function RateCalculatorCard({
               id="calc-dest-pin"
               value={destinationPin}
               onChange={(e) => setDestinationPin(e.target.value)}
-              placeholder="421311"
+              placeholder="e.g. 400001"
             />
           </div>
         </div>
@@ -228,12 +236,22 @@ export function RateCalculatorCard({
           <div className="grid gap-4 md:grid-cols-3">
             <div className="flex flex-col gap-2 md:col-span-2">
               <Label htmlFor="calc-variant">Product Variant</Label>
+              <Input
+                placeholder="Search by product title or SKU..."
+                value={variantSearch}
+                onChange={(e) => setVariantSearch(e.target.value)}
+              />
               <Select value={variantId} onValueChange={setVariantId}>
                 <SelectTrigger id="calc-variant">
-                  <SelectValue placeholder="Select a variant" />
+                  <SelectValue placeholder="Select a variant">
+                    {(() => {
+                      const sel = variants.find((v) => String(v.id) === variantId)
+                      return sel ? `${sel.product_name} — ${sel.sku || sel.prefixed_id}` : 'Select a variant'
+                    })()}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {variants.map((v) => (
+                  {filteredVariants.map((v) => (
                     <SelectItem key={v.id} value={String(v.id)}>
                       {v.product_name} — {v.sku || v.prefixed_id} ({v.options_text || 'Default'})
                     </SelectItem>

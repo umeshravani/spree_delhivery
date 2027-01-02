@@ -27,9 +27,17 @@ module Spree
 
             profile_status = check_delhivery_profiles_status
 
+            integ_meta = integration&.metadata.is_a?(Hash) ? integration.metadata : {}
+
             if token.blank?
               return render json: {
                 connected: false,
+                environment: test_mode ? 'staging' : 'production',
+                last_connection_check_at: integ_meta['last_connection_check_at'],
+                last_connection_ok: integ_meta['last_connection_ok'],
+                last_quote_verified_at: integ_meta['last_quote_verified_at'],
+                last_quote_ok: integ_meta['last_quote_ok'],
+                recent_diagnostics_count: Array(integ_meta['recent_quote_errors']).size,
                 clients: [],
                 pickup_locations: [],
                 has_delhivery_profile: profile_status[:assigned],
@@ -40,11 +48,26 @@ module Spree
             client = SpreeDelhivery::Client.new(api_token: token, test_mode: test_mode, store_key: current_store.id)
             connected = client.check_pincode(current_store.default_stock_location&.zipcode || '110001')
 
+            if integration&.persisted? && params[:api_token].blank?
+              updated_meta = integ_meta.merge(
+                'last_connection_check_at' => Time.now.utc.iso8601,
+                'last_connection_ok' => !!connected
+              )
+              integration.update_column(:metadata, updated_meta)
+              integ_meta = updated_meta
+            end
+
             pickup_locations = client.fetch_pickup_locations
             clients = client.fetch_clients
 
             render json: {
               connected: connected,
+              environment: test_mode ? 'staging' : 'production',
+              last_connection_check_at: integ_meta['last_connection_check_at'],
+              last_connection_ok: integ_meta['last_connection_ok'],
+              last_quote_verified_at: integ_meta['last_quote_verified_at'],
+              last_quote_ok: integ_meta['last_quote_ok'],
+              recent_diagnostics_count: Array(integ_meta['recent_quote_errors']).size,
               clients: clients,
               pickup_locations: pickup_locations,
               has_delhivery_profile: profile_status[:assigned],
@@ -110,6 +133,13 @@ module Spree
             ttl = (integ.preferred_quote_ttl_seconds.presence || 900).to_i
             ttl = 900 if ttl <= 0
             now = Time.current
+
+            if integ.persisted? && preview[:quotes].is_a?(Hash) && preview[:quotes].values.any? { |q| q[:available] && q[:http_status].to_i == 200 }
+              imeta = integ.metadata.is_a?(Hash) ? integ.metadata.dup : {}
+              imeta['last_quote_verified_at'] = now.iso8601
+              imeta['last_quote_ok'] = true
+              integ.update_column(:metadata, imeta)
+            end
 
             render json: preview.merge(
               origin_pin: origin_pin,
@@ -208,11 +238,20 @@ module Spree
               }
             end
 
+            verified_packaging_count = readiness_counts['fully_packed_parcel'] + readiness_counts['verified_carton_profile']
+            measurement_coverage_count = [total - readiness_counts['unresolved'], 0].max
+
             render json: {
               total_variants: total,
+              eligible_variants: total,
               missing_weight_count: missing_weight,
               missing_dimensions_count: missing_dims,
-              complete_count: [total - readiness_counts['unresolved'], 0].max,
+              measurement_coverage_count: measurement_coverage_count,
+              verified_packaging_count: verified_packaging_count,
+              bare_product_count: readiness_counts['bare_product'],
+              estimated_packaging_count: readiness_counts['estimated_packaging'],
+              unresolved_count: readiness_counts['unresolved'],
+              complete_count: measurement_coverage_count,
               readiness_breakdown: readiness_counts,
               stock_locations_missing_pin: invalid_locations.map { |id, name| { id: id, name: name } },
               stock_locations: stock_locations,

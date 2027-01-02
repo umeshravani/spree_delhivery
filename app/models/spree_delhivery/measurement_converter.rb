@@ -85,7 +85,6 @@ module SpreeDelhivery
       end
 
       # Volumetric weight in grams: ((L_cm * B_cm * H_cm) / divisor) * 1000
-      # Example (R1001): (126 * 66 * 7) / 5000 * 1000 = 11642.4 g
       def volumetric_weight_grams(length_cm:, breadth_cm:, height_cm:, divisor: DEFAULT_VOLUMETRIC_DIVISOR)
         l = parse_positive_decimal!(length_cm, field: 'length_cm')
         b = parse_positive_decimal!(breadth_cm, field: 'breadth_cm')

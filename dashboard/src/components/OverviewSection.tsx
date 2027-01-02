@@ -20,6 +20,7 @@ interface OverviewSectionProps {
   configured: boolean
   active: boolean
   testMode: boolean
+  preferences: Record<string, unknown>
   metadata?: DelhiveryMetadataResponse
   coverage?: DelhiveryMeasurementCoverageResponse
   diagnostics?: DelhiveryDiagnosticsResponse
@@ -27,12 +28,21 @@ interface OverviewSectionProps {
   profileMessage: string | null
   onEnsureProfiles: () => void
   onNavigateTab: (tab: string) => void
+  onNavigateToCoverage: (filterValue: string) => void
+}
+
+const COD_MODE_LABELS: Record<string, string> = {
+  fixed: 'Fixed Surcharge',
+  contract_rate: 'Contract Formula',
+  carrier_quote: 'Carrier Quote',
+  merchant_absorbed: 'Merchant Absorbed (₹0)',
 }
 
 export function OverviewSection({
   configured,
   active,
   testMode,
+  preferences,
   metadata,
   coverage,
   diagnostics,
@@ -40,152 +50,188 @@ export function OverviewSection({
   profileMessage,
   onEnsureProfiles,
   onNavigateTab,
+  onNavigateToCoverage,
 }: OverviewSectionProps) {
   const info = metadata?.delhivery_info
   const assigned = Boolean(metadata?.has_delhivery_profile)
-  const totalVariants = coverage?.total_variants ?? 0
-  const completeCount = coverage?.complete_count ?? 0
-  const readinessPct = totalVariants > 0 ? Math.round((completeCount / totalVariants) * 100) : 0
+
+  const eligible = coverage?.eligible_variants ?? coverage?.total_variants ?? 0
+  const measuredCount = coverage?.measurement_coverage_count ?? coverage?.complete_count ?? 0
+  const verifiedPackagingCount = coverage?.verified_packaging_count ?? 0
+  const bareCount = coverage?.bare_product_count ?? coverage?.readiness_breakdown?.bare_product ?? 0
+  const estimatedCount = coverage?.estimated_packaging_count ?? coverage?.readiness_breakdown?.estimated_packaging ?? 0
+  const unresolvedCount = coverage?.unresolved_count ?? coverage?.readiness_breakdown?.unresolved ?? 0
+
+  const measurementPct = eligible > 0 ? Math.round((measuredCount / eligible) * 100) : 0
+  const verifiedPct = eligible > 0 ? Math.round((verifiedPackagingCount / eligible) * 100) : 0
+
+  const surfaceEnabled = preferences.enable_surface !== false
+  const expressEnabled = preferences.enable_express !== false
+  const codMode = String(preferences.cod_pricing_mode || 'fixed')
+  const connVerified = metadata?.last_connection_ok === true
+  const quoteVerified = metadata?.last_quote_ok === true
 
   return (
     <div className="flex flex-col gap-6">
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Integration Status</CardDescription>
+            <CardDescription>Connection &amp; Environment</CardDescription>
             <CardTitle className="flex items-center justify-between text-base">
-              <span>{configured ? (active ? 'Active' : 'Inactive') : 'Not Connected'}</span>
-              <Badge variant={active ? 'default' : 'secondary'}>
-                {testMode ? 'Staging / Test' : 'Production'}
+              <span>{configured ? (active ? 'Enabled' : 'Disabled') : 'Not Configured'}</span>
+              <Badge variant={testMode ? 'secondary' : 'default'}>
+                {testMode ? 'Staging' : 'Production'}
               </Badge>
             </CardTitle>
           </CardHeader>
-          <CardContent>
-            <p className="text-muted-foreground text-xs">
-              {metadata?.connected
-                ? 'Delhivery API credentials verified.'
-                : metadata?.error || 'Configure your API token and client name in Connection.'}
-            </p>
+          <CardContent className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <div>
+              Carrier check:{' '}
+              <strong>
+                {connVerified ? 'Verified' : metadata?.last_connection_ok === false ? 'Failed' : 'Unverified'}
+              </strong>
+            </div>
+            {metadata?.last_connection_check_at && (
+              <div>Last checked: {new Date(metadata.last_connection_check_at).toLocaleString()}</div>
+            )}
+            <div className="pt-1">
+              <Button type="button" size="sm" variant="link" className="h-auto p-0 text-xs" onClick={() => onNavigateTab('connection')}>
+                Manage Connection →
+              </Button>
+            </div>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Delivery Profile & Methods</CardDescription>
+            <CardDescription>Quote Verification &amp; Services</CardDescription>
             <CardTitle className="flex items-center justify-between text-base">
-              <span>{assigned ? 'Assigned' : 'Not Provisioned'}</span>
-              <Badge variant={assigned ? 'default' : 'outline'}>
-                {info?.methods?.length ?? 0} methods
+              <span>{quoteVerified ? 'Quote Verified' : 'Not Yet Verified'}</span>
+              <Badge variant="outline">
+                {[surfaceEnabled && 'Surface', expressEnabled && 'Express'].filter(Boolean).join(' + ') || 'None'}
               </Badge>
             </CardTitle>
           </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <p className="text-muted-foreground text-xs">
-              {assigned
-                ? `Profile: ${info?.profile_name || 'Delhivery'} (${info?.methods?.join(', ') || 'Surface, Express'})`
-                : 'Provision default Surface & Express carrier methods.'}
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={assigned || ensuringProfiles}
-              onClick={onEnsureProfiles}
-            >
-              {assigned
-                ? 'Already Assigned'
-                : ensuringProfiles
-                  ? 'Provisioning...'
-                  : 'Add Default Delhivery Profiles'}
-            </Button>
+          <CardContent className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <div>
+              {metadata?.last_quote_verified_at
+                ? `Last live quote: ${new Date(metadata.last_quote_verified_at).toLocaleString()}`
+                : 'Run a live quote in Shipping & Rates to verify.'}
+            </div>
+            <div>
+              Profile: <strong>{assigned ? info?.profile_name || 'Delhivery' : 'Not assigned'}</strong>
+            </div>
+            {!assigned && (
+              <div className="pt-1">
+                <Button type="button" size="sm" variant="outline" disabled={ensuringProfiles} onClick={onEnsureProfiles}>
+                  {ensuringProfiles ? 'Provisioning...' : 'Provision Profiles'}
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Cash on Delivery</CardDescription>
+            <CardDescription>Active COD Strategy</CardDescription>
             <CardTitle className="flex items-center justify-between text-base">
-              <span>{info?.cod_configured ? 'Available' : 'Not Added'}</span>
-              <Badge variant={info?.cod_configured ? 'default' : 'secondary'}>COD</Badge>
+              <span>{COD_MODE_LABELS[codMode] ?? codMode}</span>
+              <Badge variant={info?.cod_configured ? 'default' : 'secondary'}>
+                {info?.cod_configured ? 'COD Ready' : 'Not Ready'}
+              </Badge>
             </CardTitle>
           </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <p className="text-muted-foreground text-xs">
-              Merchant-controlled COD surcharge rules never overwrite disabled payment methods.
-            </p>
-            <Button type="button" size="sm" variant="ghost" onClick={() => onNavigateTab('cod')}>
-              Configure COD Pricing
-            </Button>
+          <CardContent className="flex flex-col gap-1 text-xs text-muted-foreground">
+            {codMode === 'fixed' && (
+              <div>Fixed surcharge: ₹{String(preferences.cod_surcharge_amount ?? 0)}</div>
+            )}
+            <div>Rate failure policy: {diagnostics?.rate_failure_policy || 'fail_closed'}</div>
+            <div className="pt-1">
+              <Button type="button" size="sm" variant="link" className="h-auto p-0 text-xs" onClick={() => onNavigateTab('cod')}>
+                Configure COD →
+              </Button>
+            </div>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Packaging Readiness</CardDescription>
+            <CardDescription>Catalog Measurement vs. Verified Packaging</CardDescription>
             <CardTitle className="flex items-center justify-between text-base">
-              <span>{readinessPct}% Complete</span>
-              <Badge variant={readinessPct === 100 ? 'default' : 'outline'}>
-                {completeCount}/{totalVariants}
+              <span>{verifiedPackagingCount} / {eligible} Verified</span>
+              <Badge variant={verifiedPct === 100 && eligible > 0 ? 'default' : 'secondary'}>
+                {verifiedPct}%
               </Badge>
             </CardTitle>
           </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <p className="text-muted-foreground text-xs">
-              {coverage
-                ? `${coverage.missing_weight_count} missing weight, ${coverage.missing_dimensions_count} missing dimensions.`
-                : 'Loading store catalog measurement coverage...'}
-            </p>
-            <Button type="button" size="sm" variant="ghost" onClick={() => onNavigateTab('packaging')}>
-              Open Packaging Profiles
-            </Button>
+          <CardContent className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <div>
+              Measurements present: <strong>{measuredCount} / {eligible}</strong> ({measurementPct}%)
+            </div>
+            <div>
+              Bare only: <strong>{bareCount}</strong> · Estimated: <strong>{estimatedCount}</strong> · Unresolved: <strong>{unresolvedCount}</strong>
+            </div>
           </CardContent>
         </Card>
       </div>
 
       {profileMessage && (
         <Alert>
-          <AlertTitle>Delivery Profile Provisioning</AlertTitle>
+          <AlertTitle>Profile Status</AlertTitle>
           <AlertDescription>{profileMessage}</AlertDescription>
         </Alert>
       )}
 
-      {coverage && coverage.stock_locations_missing_pin.length > 0 && (
+      {unresolvedCount > 0 && (
+        <Alert>
+          <AlertTitle>{unresolvedCount} Eligible Variants Missing Measurements</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Variants without positive weight and dimensions fail closed when strict measurement policy is active.
+            </span>
+            <Button type="button" size="sm" variant="outline" onClick={() => onNavigateToCoverage('unresolved')}>
+              Review Unresolved Variants
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {(coverage?.stock_locations_missing_pin?.length ?? 0) > 0 && (
         <Alert variant="destructive">
           <AlertTitle>Stock Locations Missing Origin PIN Code</AlertTitle>
           <AlertDescription>
-            Delhivery live rate quotes require a 6-digit origin PIN code on each warehouse:{' '}
-            {coverage.stock_locations_missing_pin.map((loc) => loc.name).join(', ')}.
+            Add PIN codes to: {coverage?.stock_locations_missing_pin.map((l) => l.name).join(', ')}.
           </AlertDescription>
         </Alert>
       )}
 
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Recent Diagnostics</CardTitle>
-          <CardDescription>
-            Live quotation health and recent carrier error events for the active store.
-          </CardDescription>
+        <CardHeader className="pb-2">
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="text-base">Recent Diagnostics</CardTitle>
+              <CardDescription>Recent carrier quote or serviceability events.</CardDescription>
+            </div>
+            <Button type="button" size="sm" variant="outline" onClick={() => onNavigateTab('advanced')}>
+              Open Diagnostics
+            </Button>
+          </div>
         </CardHeader>
         <CardContent>
-          {diagnostics?.recent_quote_errors && diagnostics.recent_quote_errors.length > 0 ? (
-            <div className="flex flex-col gap-2">
-              {diagnostics.recent_quote_errors.slice(0, 5).map((err, idx) => (
-                <div
-                  key={`${err.at ?? idx}-${idx}`}
-                  className="flex items-start justify-between gap-4 rounded-md border p-3 text-sm"
-                >
-                  <div>
-                    <div className="font-medium">{err.code || 'quote_error'}</div>
-                    <div className="text-muted-foreground text-xs">{err.message}</div>
-                  </div>
-                  {err.at && <span className="text-muted-foreground text-xs">{err.at}</span>}
-                </div>
-              ))}
-            </div>
+          {(diagnostics?.recent_quote_errors?.length ?? 0) === 0 ? (
+            <p className="text-xs text-muted-foreground">No recent carrier errors recorded.</p>
           ) : (
-            <p className="text-muted-foreground text-sm">
-              No recent quotation errors recorded.
-            </p>
+            <ul className="space-y-1 text-xs">
+              {diagnostics?.recent_quote_errors.slice(-5).reverse().map((err, idx) => (
+                <li key={idx} className="flex items-center justify-between border-b py-1 last:border-b-0">
+                  <span>
+                    <Badge variant="outline" className="mr-2 font-mono">{err.code || 'ERROR'}</Badge>
+                    {err.message}
+                  </span>
+                  <span className="text-muted-foreground">{err.at ? new Date(err.at).toLocaleString() : ''}</span>
+                </li>
+              ))}
+            </ul>
           )}
         </CardContent>
       </Card>

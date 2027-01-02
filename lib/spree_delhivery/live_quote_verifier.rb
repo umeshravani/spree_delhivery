@@ -4,30 +4,18 @@ module SpreeDelhivery
   # Read-only utility to verify live Delhivery Kinko rate quotes, volumetric calculations,
   # and COD surcharge breakdowns without mutating any order or booking a live shipment.
   class LiveQuoteVerifier
-    DEFAULT_BENCHMARK = {
-      origin_pin: '505001',
-      destination_pin: '421311',
-      actual_weight_grams: 3800,
-      length_cm: 126,
-      breadth_cm: 66,
-      height_cm: 7,
-      cod_order_amount: 5942.36,
-      reference_surface_total: 692.09,
-      reference_express_total: 2205.43
-    }.freeze
-
     def initialize(integration:)
       @integration = integration
     end
 
     def verify(
-      origin_pin: DEFAULT_BENCHMARK[:origin_pin],
-      destination_pin: DEFAULT_BENCHMARK[:destination_pin],
-      actual_weight_grams: DEFAULT_BENCHMARK[:actual_weight_grams],
-      length_cm: DEFAULT_BENCHMARK[:length_cm],
-      breadth_cm: DEFAULT_BENCHMARK[:breadth_cm],
-      height_cm: DEFAULT_BENCHMARK[:height_cm],
-      cod_order_amount: DEFAULT_BENCHMARK[:cod_order_amount],
+      origin_pin:,
+      destination_pin:,
+      actual_weight_grams:,
+      length_cm:,
+      breadth_cm:,
+      height_cm:,
+      cod_order_amount: nil,
       packaging_type: nil
     )
       pkg_config = @integration.packaging_config
@@ -41,7 +29,7 @@ module SpreeDelhivery
       dest_svc = @integration.client.serviceability_details(pin: destination_pin)
 
       cod_breakdown = @integration.cod_pricing_calculator.calculate(
-        order_total_before_cod: BigDecimal(cod_order_amount.to_s)
+        order_total_before_cod: BigDecimal((cod_order_amount || 0).to_s)
       )
 
       quotes = {}
@@ -99,11 +87,7 @@ module SpreeDelhivery
         chargeable_weight_grams: chargeable_grams,
         packaging_type: pkg_type,
         merchant_cod_fee_inr: cod_breakdown.customer_cod_fee.to_f,
-        quotes: quotes,
-        benchmark_comparison: {
-          r1001_surface_expected: DEFAULT_BENCHMARK[:reference_surface_total],
-          r1001_express_expected: DEFAULT_BENCHMARK[:reference_express_total]
-        }
+        quotes: quotes
       }
     end
   end
