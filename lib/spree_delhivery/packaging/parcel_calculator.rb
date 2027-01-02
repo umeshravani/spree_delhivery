@@ -24,7 +24,7 @@ module SpreeDelhivery
         :index, :items, :actual_weight_grams, :volumetric_weight_grams,
         :chargeable_weight_grams, :length_cm, :breadth_cm, :height_cm,
         :packaging_type, :tare_weight_grams, :measurement_source,
-        :readiness_status,
+        :readiness_status, :shipping_specification_id, :shipping_specification_version,
         keyword_init: true
       ) do
         def to_h
@@ -40,8 +40,10 @@ module SpreeDelhivery
             packaging_type: packaging_type,
             tare_weight_grams: tare_weight_grams.to_s('F'),
             measurement_source: measurement_source,
-            readiness_status: readiness_status
-          }
+            readiness_status: readiness_status,
+            shipping_specification_id: shipping_specification_id,
+            shipping_specification_version: shipping_specification_version
+          }.compact
         end
       end
 
@@ -208,6 +210,33 @@ module SpreeDelhivery
           return build_spec_from_profile(override, sku: sku, source: 'variant_parcel_override')
         end
 
+        # 1b. P4.4B Versioned Shipping Specification / Packaging Rule / Override
+        if variant.present? && defined?(SpreeDelhivery::Packaging::SpecificationResolver) &&
+           defined?(ActiveRecord::Base) && ActiveRecord::Base.connected? &&
+           ActiveRecord::Base.connection.table_exists?('spree_delhivery_shipping_specifications')
+          spec_res = SpreeDelhivery::Packaging::SpecificationResolver.resolve(variant, store: product&.try(:store))
+          if spec_res && %w[override rule].include?(spec_res.status) &&
+             spec_res.packed_weight_grams.to_d.positive? &&
+             spec_res.packed_length_cm.to_d.positive? &&
+             spec_res.packed_breadth_cm.to_d.positive? &&
+             spec_res.packed_height_cm.to_d.positive?
+            return {
+              sku: sku,
+              unit_weight_grams: spec_res.packed_weight_grams.to_d - spec_res.tare_weight_grams.to_d,
+              tare_weight_grams: spec_res.tare_weight_grams.to_d,
+              length_cm: spec_res.packed_length_cm.to_d,
+              breadth_cm: spec_res.packed_breadth_cm.to_d,
+              height_cm: spec_res.packed_height_cm.to_d,
+              packaging_type: normalize_packaging_type(spec_res.packaging_type || @default_packaging_type),
+              stackable: (spec_res.units_per_parcel.to_i > 1),
+              source: spec_res.source,
+              readiness_status: 'fully_packed_parcel',
+              shipping_specification_id: spec_res.specification&.id,
+              shipping_specification_version: spec_res.specification&.version
+            }
+          end
+        end
+
         # 2. Variant packaging profile
         v_profile = v_meta['delhivery_packaging_profile']
         if v_profile.is_a?(Hash) && v_profile['weight'].present?
@@ -360,7 +389,9 @@ module SpreeDelhivery
           packaging_type: spec[:packaging_type],
           tare_weight_grams: spec[:tare_weight_grams],
           measurement_source: spec[:source],
-          readiness_status: spec[:readiness_status] || 'fully_packed_parcel'
+          readiness_status: spec[:readiness_status] || 'fully_packed_parcel',
+          shipping_specification_id: spec[:shipping_specification_id],
+          shipping_specification_version: spec[:shipping_specification_version]
         )
       end
 

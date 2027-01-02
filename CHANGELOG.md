@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [6.5.0] — P4.4B Reusable Shipping Specifications, Packaging Rules & Portable Import/Export
+
+### Added
+- Database schema and models (`SpreeDelhivery::ShippingSpecification`, `SpreeDelhivery::ShippingSpecificationRevision`, `SpreeDelhivery::PackagingRule`, `SpreeDelhivery::VariantPackagingOverride`) with automatic version bumping and immutable revision snapshots.
+- Deterministic `SpreeDelhivery::Packaging::SpecificationResolver` supporting priority + specificity ordering, conflict detection, digital product exclusion, batched impact preview, and `construction` + `size` grouped coverage.
+- Quote invalidation integration: `ParcelCalculator` embeds `shipping_specification_id` and `shipping_specification_version` into `allocation_fingerprint`, automatically invalidating stale checkout quotes when a specification version changes.
+- Automatic variant creation/update resolution via `Spree::VariantDecorator` (`after_commit`).
+- Portable JSON (`schema_version: '1.0'`) and CSV export/import (`PortablePackagingService`) mapping `Spree::PackageType` and `Spree::ProductType` by name with dry-run validation.
+- Scoped Admin API `Spree::Api::V3::Admin::DelhiveryPackagingController` (`scoped_resource :integrations`, strict read/write scopes, store isolation).
+- Expanded `@umeshravani/spree-delhivery-dashboard@6.5.0` `PackagingProfilesSection` (4 sub-tabs: Shipping Specifications, Packaging Library, Automatic Assignment Rules with Impact Preview, Coverage & Exceptions with grouped bulk assignment) and fixed `RateCalculatorCard` pickup location `SelectValue` label.
+
+---
+
 ## [6.4.2] — P4.4A Kinko Live Quotation & `ipkg_type` Hotfix
 
 ### Fixed

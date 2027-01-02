@@ -49,6 +49,7 @@ export function RateCalculatorCard({
 }: RateCalculatorCardProps) {
   const defaultLoc = stockLocations.find((l) => l.default) ?? stockLocations[0]
   const [selectedLocId, setSelectedLocId] = useState<string>(defaultLoc ? String(defaultLoc.id) : '')
+  const selectedLoc = stockLocations.find((l) => String(l.id) === selectedLocId)
   const [originPin, setOriginPin] = useState<string>(defaultLoc?.zipcode ?? '505001')
   const [destinationPin, setDestinationPin] = useState<string>('421311')
   const [inputMode, setInputMode] = useState<'manual' | 'variant'>('manual')
@@ -133,7 +134,11 @@ export function RateCalculatorCard({
             <Label htmlFor="calc-pickup-loc">Pickup Location</Label>
             <Select value={selectedLocId} onValueChange={handleLocationChange}>
               <SelectTrigger id="calc-pickup-loc">
-                <SelectValue placeholder="Select warehouse" />
+                <SelectValue placeholder="Select warehouse">
+                  {selectedLoc
+                    ? `${selectedLoc.name} ${selectedLoc.zipcode ? `(${selectedLoc.zipcode})` : '(No PIN)'}`
+                    : 'Select warehouse'}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {stockLocations.map((loc) => (
