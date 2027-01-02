@@ -373,7 +373,7 @@ module Spree
             data = resolver.variants_coverage(product_id: product.id, per_page: 200)
             specs = SpreeDelhivery::ShippingSpecification.for_store(current_store).active.order(:code)
 
-            variant_meta_by_id = product.variants_including_master.where(deleted_at: nil).index_by(&:id)
+            variant_meta_by_id = Spree::Variant.where(product_id: product.id, deleted_at: nil).index_by(&:id)
             variants_payload = data[:variants].map do |v|
               vm = variant_meta_by_id[v[:id]]&.metadata
               vm = vm.is_a?(Hash) ? vm : {}
@@ -427,8 +427,9 @@ module Spree
                 product.update!(metadata: p_meta)
               end
 
-              Array(params[:variants]).each do |v_raw|
-                variant = product.variants_including_master.where(deleted_at: nil).find_by(id: v_raw[:id])
+              Array(params[:variants]).each do |raw_item|
+                v_raw = raw_item.respond_to?(:to_unsafe_h) ? raw_item.to_unsafe_h.symbolize_keys : raw_item.symbolize_keys
+                variant = Spree::Variant.where(product_id: product.id, deleted_at: nil).find_by(id: v_raw[:id])
                 next unless variant
 
                 if v_raw.key?(:shipping_specification_id)
