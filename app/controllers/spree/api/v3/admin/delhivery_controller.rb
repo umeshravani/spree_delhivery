@@ -7,6 +7,8 @@ module Spree
     module V3
       module Admin
         class DelhiveryController < Spree::Api::V3::Admin::BaseController
+          scoped_resource :integrations
+
           before_action :authorize_delhivery_admin!
 
           VALID_WEIGHT_UNITS = %w[g kg lb oz].freeze
@@ -411,13 +413,20 @@ module Spree
 
           private
 
-          def authorize_delhivery_admin!
-            return if current_api_user.nil? && respond_to?(:authorize_scope!) && authorize_scope!('read_orders')
-            if respond_to?(:can?) && !can?(:manage, SpreeDelhivery::Integration) && !current_api_user&.spree_admin?
-              render json: { error: 'Forbidden' }, status: :forbidden
+          def read_actions
+            base = Spree::Api::V3::ScopedAuthorization::READ_ACTIONS +
+                   %w[metadata diagnostics measurement_coverage export_packaging_csv rate_preview]
+            if action_name == 'import_packaging_csv' && params[:dry_run].to_s != 'false'
+              base += ['import_packaging_csv']
             end
-          rescue StandardError
-            nil
+            base
+          end
+
+          def authorize_delhivery_admin!
+            return if current_api_key.present?
+
+            ability_action = read_actions.include?(action_name) ? :read : :update
+            authorize!(ability_action, Spree::Integration)
           end
 
           def integration

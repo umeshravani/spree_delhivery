@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [6.4.1] — P4.3.1 Scoped Authorization, Tile Navigation & Masked Token Hotfix
+
+### Fixed
+- Declared `scoped_resource :integrations` and `read_actions` on `Spree::Api::V3::Admin::DelhiveryController` to fix `Spree::Api::V3::ScopedAuthorization::MissingScopedResource` (HTTP 500) in Spree 6.1.1.
+- Fixed `authorize_delhivery_admin!` to fail closed via native `authorize!` instead of rescuing `StandardError`.
+- Fixed masked API token preservation in both `SpreeDelhivery::Integration#preserve_masked_api_token` and `@umeshravani/spree-delhivery-dashboard` (`sanitizeDelhiveryPreferencesForSave`) when Spree returns a masked prefix with a visible suffix (`••••••••xyz9`).
+- Wired the Delhivery integration gallery tile directly to `/$storeId/settings/integrations/delhivery` and fixed `settingsNavGroups` / `settingsNav` registration in `@umeshravani/spree-delhivery-dashboard@6.4.1`.
+
+---
+
 ## [6.4.0] — P4.3 Production Admin UX & Integration Stability
 
 ### Added

@@ -133,7 +133,7 @@ export interface DelhiveryRatePreviewResponse {
   } | null
 }
 
-const MASKED_TOKEN_PATTERN = /^[•*]+$/
+const MASKED_TOKEN_PATTERN = /^(?:[•*]+.*|\[FILTERED\])$/
 
 export function sanitizeDelhiveryPreferencesForSave(
   preferences: Record<string, unknown>,
