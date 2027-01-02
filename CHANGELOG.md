@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [6.4.0] — P4.3 Production Admin UX & Integration Stability
+
+### Added
+- Portable native Spree 6.1.1 dashboard plugin `@umeshravani/spree-delhivery-dashboard` (`dashboard/`) with 6 organized configuration sections: **Overview**, **Connection**, **Shipping & Rates**, **COD Pricing**, **Packaging Profiles**, and **Advanced**.
+- Read-only **Delhivery Rate Calculator** (`POST /api/v3/admin/delhivery/rate_preview`) supporting pickup locations, origin/destination PINs, catalog variants, custom/multi-parcel dimensions, Pre-paid/COD comparison, volumetric/chargeable weight, transit days, and quote TTL.
+- **Packaging Management** Admin APIs (`GET /api/v3/admin/delhivery/measurement_coverage`, `POST /api/v3/admin/delhivery/assign_packaging`, `GET /api/v3/admin/delhivery/export_packaging_csv`, `POST /api/v3/admin/delhivery/import_packaging_csv`) with native `Spree::PackageType` support, readiness breakdown, bulk assignment, and dry-run CSV import/export.
+- Checkout `carts.complete.validate` hook enforcing configurable `preferred_quote_ttl_seconds` and invalidating quotes on destination PIN, payment mode, or parcel allocation changes.
+
+### Fixed
+- Made `SpreeDelhivery::Integration#ensure_delivery_profile_and_methods!` explicitly idempotent and scoped automatic provisioning to first activation only, preventing overwrites of merchant delivery methods, product profile assignments, or disabled COD payment methods.
+- Added `preserve_masked_api_token` validation hook to preserve encrypted API tokens when masked or omitted on ordinary settings saves.
+- Defaulted `preferred_enable_multi_parcel_manifestation` to `false` for initial production qualification while preserving existing persisted merchant values.
+
+---
+
+## [6.3.1] — P4.2 Native PackageType & Multi-Parcel Qualification
+
+### Added
+- Native `Spree::PackageType` outer dimension conversion and `max_weight` validation in `ParcelCalculator` without double-counting protective allowances.
+- Individual multi-parcel reconciliation (`-P1`, `-P2`) and truthful partial-cancellation failure reporting (`false` + `delhivery_cancellation_status`) in `FulfillmentProvider`.
+- Read-only `SpreeDelhivery::LiveQuoteVerifier` and `rake spree_delhivery:verify_live_quote`.
+
+---
+
 ## [6.2.0] — Unreleased Release Candidate (P3 Dynamic COD Pricing)
 
 ### Added
